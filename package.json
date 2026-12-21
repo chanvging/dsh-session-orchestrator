@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-orchestrator",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Adds an Orchestrator agent preset and tools: a session that delegates work to subagents instead of doing it, tracks the matters you asked for, and never marks one finished unless you say so.",
   "type": "module",
   "main": "index.js",

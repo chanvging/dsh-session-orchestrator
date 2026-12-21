@@ -88,10 +88,13 @@ The user tracks things, not subagents. One matter (`R2 修复登录超时`) can 
 `open_task` creates the matter; `dispatch_task` files its step under it with a `role`; `list_tasks` derives the grouping:
 
 - **进行中** — some step is still running, or none was started
-- **等你确认** — every step ended and the user has not said the matter is over. This state is derived, never stored, because "steps finished" is not "work finished"
+- **中断** — a step ended in any state other than `completed` (`max-tokens`, `error`, `aborted`, `refusal`). It is not a finished step and its matter is not waiting for the user's confirmation
+- **等你确认** — every step ended `completed` and the user has not said the matter is over. This state is derived, never stored, because "steps finished" is not "work finished"
 - **已结束** — only after the user said so
 
-The consequence is deliberate: a matter never becomes done by itself. `list_tasks` keeps it in 等你确认 and the manager is told to ask, rather than inferring a completion it has no standing to declare.
+The `max-tokens` case is the one that bites a thinking model. Observed in the logs: output tokens are shared between hidden reasoning and everything visible, and at a 16 000-token cap six child sessions were cut off mid-thought — five with a reasoning-only last message, zero tool calls or text. The step produced nothing, so it must not be read as a delivered result. The list renders 中断 with the recovery move: wake the dormant worker through `send_message` and ask for one minimal reply, and if the same worker is cut off twice, re-dispatch a smaller piece instead of waking it again. Lowering reasoning effort is not a cure — two of the six were `low` effort.
+
+The consequence is deliberate: a matter never becomes done by itself. `list_tasks` keeps it in 等你确认 or 中断 and the manager is told to ask or recover, rather than inferring a completion it has no standing to declare.
 
 ## One directory per session
 

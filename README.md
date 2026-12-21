@@ -35,7 +35,8 @@ One thing you ask for (`R2 修复登录超时`) can take three dispatches — re
 `list_tasks` groups matters by where they stand:
 
 - **进行中** — a step is still running, or none was started
-- **等你确认** — every step has ended but you have not said the matter is over. Derived, never stored: steps finishing is not work finishing
+- **中断** — a step ended without completing (`max-tokens`, `error`, `aborted`, …). A `max-tokens` worker spent its whole output budget on hidden reasoning and produced nothing; the manager is told to wake it for one minimal reply, or split the remainder if it happens twice
+- **等你确认** — every step ended `completed` but you have not said the matter is over. Derived, never stored: steps finishing is not work finishing
 - **已结束** — only after you said so, recorded together with your words
 
 A matter never becomes done by itself. When its steps have ended it stays in 等你确认 and the manager is told to ask you.
@@ -111,6 +112,7 @@ Requires DeepSeek Harness `^0.3.0-rc.2`.
 - Before the merge into this single package, the same preset content was measured at 8 tools — no `read`, `grep`, `glob`, shell, `connector_*`, `mcp__wincu__*` or MCP resource tools. The three matter tools were added afterwards; the count has not been re-measured on this preset.
 - `dispatch_task` gave a child `standard` even when the calling session had no tools of its own, and required `effort` was measured landing on the child (`medium` mapped to `high` by the profile).
 - The ledger lifecycle was measured end to end: `open_task` → dispatch filed under `R1` → `list_tasks` showed 进行中 while the child ran → after `subagent/end`, 等你确认 with the worker's closing text, the matter itself still unfinished.
+- Truncation is not completion: six child sessions were observed hitting the model's 16 000-token output cap with `max-tokens`; five ended with a reasoning-only message and no tool call or text. The 中断 state was added so such a step can never be shown as 等你确认.
 
 Not verified: `mark_task_done` on a real user declaration, and the preset's tool count after the matter tools were added.
 

@@ -265,14 +265,20 @@ function findTask(doc, id) {
 }
 
 /**
- * What the list shows: a matter is `done` only after the user said so, and
- * `awaiting-user` is derived — steps all ended, the matter did not.
+ * What the list shows: a matter is `done` only after the user said so.
+ * `awaiting-user` is derived and means every step ended `completed`; a step
+ * that ended any other way (`max-tokens`, `error`, `aborted`…) made `interrupted`
+ * instead. Those two must not be folded together: a worker cut off by the output
+ * limit spent its whole budget thinking and produced nothing, so its matter is
+ * waiting for a new step, not for the user's confirmation.
  */
 function displayState(task) {
   if (task.state === 'done') return 'done'
   const steps = Array.isArray(task.steps) ? task.steps : []
-  if (steps.length > 0 && steps.every((step) => TERMINAL_STEPS.has(String(step.state)))) return 'awaiting-user'
-  return 'open'
+  if (steps.length === 0) return 'open'
+  if (steps.some((step) => !TERMINAL_STEPS.has(String(step.state)))) return 'open'
+  if (steps.every((step) => String(step.state) === 'completed')) return 'awaiting-user'
+  return 'interrupted'
 }
 
 /** The text a worker closed with, trimmed to something a list can show. */
@@ -343,6 +349,7 @@ function buildPrompt(args) {
     '歧义处理：动工前先找出可预见的歧义，按最合理假设自行裁定并在【遗留与风险】里写明裁定理由；不要为了确认歧义而停下来等人。',
     '停止条件一：一旦【验收】可以被判定满足，立即停止，把还没做的事写进【遗留与风险】。继续追查验收之外的东西属于范围膨胀——那部分会由派发方决定是否另开一轮。',
     '停止条件二：连续 3 次尝试没有产生新的可验证信息（同样的报错、同样的猜测、同一个地方打转）时，停下来，报告你已经排除了什么。不要靠换措辞重试。',
+    '输出纪律：每步只做一个决定，想清楚下一步就立即调用工具，不要在思考里反复推演同一分支——思考与回答共用输出上限，思考过长会让这一步被截断、整步作废。最终回报只写结论与关键证据，不整段粘贴文件内容或日志。',
   ]
   if (mode === 'implement') {
     rules.push('本轮是实现期：不要执行任何 git 写操作（提交、分支、推送），把改动留在工作区即可。')
@@ -779,9 +786,10 @@ export function apply(ctx, config) {
                     steps: { type: 'integer' },
                     running: { type: 'integer' },
                     last: { type: 'string' },
+                    lastState: { type: 'string' },
                     userSaid: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'userSaid'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'userSaid'],
                 },
               },
             },
@@ -789,8 +797,13 @@ export function apply(ctx, config) {
           },
           render: (_args, value) => {
             if (value.tasks.length === 0) return TEXT('本会话还没有登记过事情。')
-            const label = { open: '进行中', 'awaiting-user': '等你确认（步骤都结束了，但事情仍未结束）', done: '已结束' }
-            const groups = ['open', 'awaiting-user', 'done']
+            const label = {
+              open: '进行中',
+              interrupted: '中断（最后一步没有正常完成，事情仍未结束）',
+              'awaiting-user': '等你确认（步骤都结束了，但事情仍未结束）',
+              done: '已结束',
+            }
+            const groups = ['open', 'interrupted', 'awaiting-user', 'done']
             const lines = []
             for (const state of groups) {
               const rows = value.tasks.filter((task) => task.state === state)
@@ -799,11 +812,20 @@ export function apply(ctx, config) {
               for (const task of rows) {
                 lines.push(`  ${task.id} ${task.title}${task.doneWhen ? ` · 完成条件：${task.doneWhen}` : ''}`)
                 if (task.steps > 0) {
-                  lines.push(`     步骤 ${task.steps} 个${task.running > 0 ? `，${task.running} 个进行中` : '，全部结束'}`)
+                  lines.push(
+                    `     步骤 ${task.steps} 个，${task.running > 0 ? `${task.running} 个进行中` : state === 'interrupted' ? '没有正在运行的' : '全部完成'}`,
+                  )
                 }
                 if (task.last) lines.push(`     最后一步：${task.last}`)
                 if (task.userSaid) lines.push(`     用户确认：「${task.userSaid}」`)
                 if (state === 'awaiting-user') lines.push('     ⚠ 未结束——等用户确认，不要自己标为完成')
+                if (state === 'interrupted') {
+                  lines.push(
+                    task.lastState === 'max-tokens'
+                      ? '     ⚠ 输出被上限截断（max-tokens）：这一步没有产出任何结果，不要当作已交付。用 send_message 唤醒该子会话，只要求它做最小的一步（一行结论或当前进度），不要再展开分析；同一子会话再断一次就拆小后重派。'
+                      : `     ⚠ 最后一步以 ${task.lastState} 结束，没有正常完成。事情仍未结束：先处理中断，不要等用户确认。`,
+                  )
+                }
               }
             }
             lines.push(`未结束的事共 ${value.open} 件。`)
@@ -828,6 +850,7 @@ export function apply(ctx, config) {
               steps: steps.length,
               running,
               last,
+              lastState: lastStep === undefined ? '' : String(lastStep.state),
               userSaid: String(task.userSaid ?? ''),
             }
           })
