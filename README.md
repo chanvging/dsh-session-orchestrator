@@ -1,65 +1,65 @@
 # dsh-session-orchestrator
 
-A DeepSeek Harness plugin that adds an **Orchestrator** agent preset: a session that delegates work to subagents instead of doing it, keeps a ledger of the *matters* you asked for, and never decides on its own that something is finished.
+一个 DeepSeek Harness 插件，新增 **Orchestrator（编排器）** 智能体预设：这种会话不自己干活，只把工作派给子智能体；它记录你交代的每件**事情**，并且绝不自作主张宣布某件事已经结束。
 
-Pick **Orchestrator** when you start a session. Nothing becomes the default — all other presets are untouched.
+新建会话时选择 **Orchestrator** 即可。它不会改动默认值——其他预设完全不受影响。
 
-## What you get
+## 你能得到什么
 
-| piece | what it is |
+| 组成部分 | 作用 |
 |---|---|
-| `orchestrator` preset | a session with no shell, no file reader, no writer, no search — it can only hand work out, judge what comes back, and talk to you |
-| `dispatch_task` | starts a `standard` subagent with a fixed work order and a required reasoning effort |
-| `open_task` / `list_tasks` / `mark_task_done` | the matter ledger: what you asked for, which steps it took, and whether *you* said it is done |
-| `remember_session` / `recall_sessions` | notes on what each of this session's subagents is for |
+| `orchestrator` 预设 | 一个没有 shell、文件读取、写入和搜索工具的会话——它只能把工作派出去、判断交回来的结果，以及和你对话 |
+| `dispatch_task` | 用固定工单模板启动一个 `standard` 子智能体，并且必须指定思考力度 |
+| `open_task` / `list_tasks` / `mark_task_done` | 事情台账：你要求做什么、经过了哪些步骤，以及是否由**你**说了它已结束 |
+| `remember_session` / `recall_sessions` | 记录本会话的每个子智能体是做什么的 |
 
-The tools are registered for every session; the preset is what makes a session a manager.
+这些工具对所有会话注册；预设才让一个会话成为管理者。
 
-## Why the preset has almost no tools
+## 为什么预设几乎没有工具
 
-The point is responsiveness: you can interrupt with a new request at any moment and get an answer in one turn. A session that starts reading files to answer a question stops being that. So the preset removes every tool that lets it investigate — shell, reader, writer, search, MCP resources, GUI automation, connector agents — and leaves only handoff, the ledger, memory, and asking you.
+要点是随时能响应：你可以随时插进一个新需求，它一轮就能回你。如果会话为了回答一个问题去翻文件，它就做不到了。所以预设移除了所有能调查的工具——shell、读取、写入、搜索、MCP 资源、GUI 自动化、connector agent——只留下派单、台账、记忆和向你提问。
 
-A manager that does the work is just a worker that took longer to reply.
+自己动手的管理者，只是一个回复更慢的工人。
 
-## Matters are not subagents
+## 事情不是子智能体
 
-This is the part worth understanding before you install.
+这是安装前最值得理解的一点。
 
-One thing you ask for (`R2 修复登录超时`) can take three dispatches — review, implement, verify — and still not be finished after the third. So the plugin tracks two levels separately:
+你提的一件事（比如 `R2 修复登录超时`）可能需要三次派发——评审、实现、验证——三次做完也未必就结束了。所以插件分两层记录：
 
-| level | written by | what it says |
+| 层级 | 谁写的 | 表达什么 |
 |---|---|---|
-| **step** (a subagent run) | the platform, from `subagent/start` / `subagent/end` | running, `completed` / `error` / …, the worker's closing text |
-| **matter** (`R1`, `R2`, …) | **the user only**, through `mark_task_done` | finished |
+| **步骤**（一次子智能体运行） | 平台，来自 `subagent/start` / `subagent/end` | running、`completed` / `error` / …，以及子智能体最后交回的文字 |
+| **事情**（`R1`、`R2`…） | **只有用户**，通过 `mark_task_done` | 已结束 |
 
-`list_tasks` groups matters by where they stand:
+`list_tasks` 按状态给事情分组：
 
-- **进行中** — a step is still running, or none was started
-- **中断** — a step ended without completing (`max-tokens`, `error`, `aborted`, …). A `max-tokens` worker was cut off by the shared output budget: it may have left a partial answer, which the platform keeps in its conversation, or nothing at all when the budget went to hidden reasoning. The manager is told to wake the same worker — `继续` if partial output exists, one minimal reply if not — or split the remainder if it happens twice
-- **等你确认** — every step ended `completed` but you have not said the matter is over. Derived, never stored: steps finishing is not work finishing
-- **已结束** — only after you said so, recorded together with your words
+- **进行中** — 有步骤在运行，或者还没开始任何步骤
+- **中断** — 某一步没有正常完成就结束了（`max-tokens`、`error`、`aborted` 等）。`max-tokens` 是输出预算被耗尽：子智能体可能已经留下部分回答（平台会把它保留在子智能体的对话里），也可能预算全花在隐藏思考上、什么都没交回。编排器会被告知唤醒同一个子智能体——有部分输出就发“继续”，没有就要求一行最小回复；同一个子智能体连续两次被截断，就把剩余工作拆小重派
+- **等你确认** — 所有步骤都以 `completed` 结束，但你还没说这件事结束。这是派生状态，不落盘：步骤做完不等于事情做完
+- **已结束** — 只有你说了才算，并连同你的原话一起记录
 
-A matter never becomes done by itself. When its steps have ended it stays in 等你确认 and the manager is told to ask you.
+一件事永远不会自己变成已结束。步骤都完成了，它会停在“等你确认”，编排器会来问你。
 
-## The work order
+## 工单
 
-`dispatch_task` wraps the request in a fixed template — task, background, constraints, acceptance, working rules, report shape:
+`dispatch_task` 把请求包进一个固定模板——任务、背景、约束、验收、工作方式、回报结构：
 
-| `mode` | what the worker is told |
+| `mode` | 告诉工人什么 |
 |---|---|
-| `implement` | no git writes; leave the change in the working tree |
-| `review` | the conclusion must come from a constructed reproduction, with commands and real output |
-| `commit` | git writes allowed after verification, with the commit hash as evidence |
+| `implement` | 不做任何 git 写操作；改动留在工作区 |
+| `review` | 结论必须来自实际构造并运行的复现，附上命令与真实输出 |
+| `commit` | 验证通过后允许 git 写操作，并把提交哈希作为证据 |
 
-Two stop conditions ride in every order: stop as soon as the acceptance line is met (the remainder goes into leftovers), and stop after three attempts that produced no new verifiable information. The report is fixed to four parts, and a worker saying it is done is explicitly not evidence.
+每张工单都带两条停止条件：验收条件一旦可以被判定满足就立即停止（没做完的写进“遗留与风险”）；连续三次尝试都没有产生新的可验证信息就停止。回报固定为四段，而且工人说“做完了”明确不算证据。
 
-### `effort` is required on every dispatch
+### 每次派发都必须给出 `effort`
 
-`off` / `low` / `medium` / `high` / `xhigh` / `max`. Nothing inherits: a manager runs at the effort its judgement needs, which is not the effort a worker executing a known command needs. A low-effort worker states confident shallow conclusions and the manager has no reader to check them against, so judgement work deserves `high` or more.
+`off` / `low` / `medium` / `high` / `xhigh` / `max`。什么都不继承：管理者以它判断所需的力度运行，那和工人执行一条已知命令所需的力度不是一回事。低力度工人会给出自信而浅薄的结论，而管理者手里没有阅读工具去核对，所以需要判断力的工作值得 `high` 或更高。
 
-These are ids, not wire values. What each sends to the model endpoint is set by the provider's `reasoningEfforts` mapping in your DSH profile. If your gateway rejects a name, fix the mapping there — the plugin offers the six ids as written.
+这些是 id，不是线上字段值。每个 id 实际向模型端点发送什么，由你 DSH profile 里 provider 的 `reasoningEfforts` 映射决定。如果你的网关拒绝某个名字，在那里改映射——插件就按这六个 id 原样提供。
 
-A deployment that wants a different set overrides it:
+部署想换一组可选值，可以这样覆盖：
 
 ```yaml
 - id: session-orchestrator
@@ -68,62 +68,63 @@ A deployment that wants a different set overrides it:
     efforts: [low, high, xhigh, max]
 ```
 
-## Reuse a worker; compaction is automatic
+## 复用一个工人；压缩是自动的
 
-A subagent that finished a step is idle, not retired — and a subagent whose history is long is not exhausted. DeepSeek Harness compacts a session's older history into a summary when it approaches the model window and lets the same session continue; this applies to subagents exactly as it does to the orchestrator. With the default policy and a 300 000-token window with a 16 000-token output cap, that threshold works out to about 218 000 tokens. Observed in real logs: one child was compacted six times and then ran 142 more steps; others were compacted six and nine times and kept working.
+完成一步的子智能体只是空闲，不是退休；历史很长的子智能体也不是上下文耗尽。DeepSeek Harness 会在会话接近模型窗口时，自动把较早的历史压缩成摘要，让同一个会话继续工作——这对子智能体和编排器完全一样。按默认策略、300 000 token 窗口和 16 000 token 输出上限计算，触发阈值约为 218 000 token。日志实测：一个子会话被压缩六次后，又在同一个会话里跑了 142 步；另一些被压缩六次、九次后也仍在继续。
 
-The orchestrator has no compaction tool and needs none. The persona therefore forbids replacing a worker because its context is long, because it just finished, or because a step was cut off. `dispatch_task` is for new kinds of work or for deliberately splitting an oversized job; continuation goes to the same worker through `send_message`, carrying its built-up context and its compaction summaries forward.
+编排器没有压缩工具，也不需要。因此 persona 禁止因为上下文长、因为子智能体刚结束、或者因为某一步被截断就换人。`dispatch_task` 只用于新的工作类型，或你有意把过大的任务拆成独立小块；继续干活一律通过 `send_message` 交给同一个子智能体，让它带着已积累的上下文和压缩摘要往下走。
 
-## State on disk
+## 磁盘上的状态
 
-One directory per orchestrating session:
+每个编排会话一个目录：
 
 ```
 <workspace>/.dsh-orchestrator/<session>/
-    sessions.json   # subagent notes (remember_session / recall_sessions)
-    tasks.json      # matters, their steps and outcomes
+    sessions.json   # 子智能体备注（remember_session / recall_sessions）
+    tasks.json      # 事情、它们的步骤与结果
 ```
 
-Nothing is shared between sessions: agents are addressable only inside their own tree, and a matter belongs to the conversation that opened it.
+会话之间不共享任何东西：智能体只能在自己的树内寻址，一件事属于开启它的那段对话。
 
-## What it does not do
+## 它不做什么
 
-- **No cleanup.** Every dispatch creates a session and sessions cannot be deleted. One long-lived subagent per kind of work is the intended pattern.
-- **No cross-session reuse or messaging.**
-- **No preset choice for workers.** The child is always `standard`.
-- **No watcher.** Progress comes from the platform's completion notice plus `list_tasks`.
-- **It cannot verify that a `userSaid` quote is real.** `mark_task_done` trusts the manager to transcribe your words; a false claim would be visible in the recorded quote and the ledger would be wrong. The instruction not to do that is enforced by prompt, not by code.
+- **不清理会话。** 每次派发都会创建一个会话，而会话无法删除。预期用法是每类工作用一个长期复用的子智能体。
+- **不跨会话复用或发消息。**
+- **工人不能选预设。** 子会话固定是 `standard`。
+- **没有 watcher。** 进度来自平台的完成通知和 `list_tasks`。
+- **无法核实 `userSaid` 引文是否真实。** `mark_task_done` 信任编排器转录你的原话；如果它编造，记录的引文会留下痕迹，但台账已经错了。这条禁令靠提示词约束，不靠代码强制。
 
-## Install
+## 安装
 
-From npm, once published:
+从 npm 安装（发布后）：
 
 ```sh
 dsh plugin add dsh-session-orchestrator
 ```
 
-Or install from a local checkout:
+或从本地检出安装：
 
 ```sh
 dsh plugin add C:\path\to\dsh-session-orchestrator
 ```
 
-Then restart DSH once so the preset's composition is rebuilt, start a new session, and pick **Orchestrator**.
+然后重启 DSH 一次，让预设组合重新构建；新建会话并选择 **Orchestrator**。
 
-Requires DeepSeek Harness `^0.3.0-rc.2`.
+需要 DeepSeek Harness `^0.3.0-rc.2`。
 
-## Verified
+## 已验证
 
-- The preset appears in the roster next to the shipped presets; the plugin summary reported `failed: 0` after a clean restart.
-- Before the merge into this single package, the same preset content was measured at 8 tools — no `read`, `grep`, `glob`, shell, `connector_*`, `mcp__wincu__*` or MCP resource tools. The three matter tools were added afterwards; the count has not been re-measured on this preset.
-- `dispatch_task` gave a child `standard` even when the calling session had no tools of its own, and required `effort` was measured landing on the child (`medium` mapped to `high` by the profile).
-- The ledger lifecycle was measured end to end: `open_task` → dispatch filed under `R1` → `list_tasks` showed 进行中 while the child ran → after `subagent/end`, 等你确认 with the worker's closing text, the matter itself still unfinished.
-- Truncation is not completion: six child sessions were observed hitting the model's 16 000-token output cap with `max-tokens`; five ended with a reasoning-only message and no tool call or text. The 中断 state was added so such a step can never be shown as 等你确认.
-- Truncation can also cut a visible answer in half: a later child ended at `max-tokens` with 47 481 characters of reasoning plus 7 950 characters of visible report already written. The platform keeps that partial output and offers `继续`. The recovery wording therefore covers both cases: continue partial work, or ask for one minimal reply when nothing came back.
-- Compaction reaches subagents: child sessions in the logs show 1, 2, 6 and 9 automatic compactions, each followed by more steps in the same session. One orchestrator report of a worker "running out of context" was traced to `max-tokens` output truncation instead.
+- 预设出现在预设列表中，与内置预设并列；干净重启后插件摘要为 `failed: 0`。
+- 合并成单一包之前，同一份预设内容实测为 8 个工具——没有 `read`、`grep`、`glob`、shell、`connector_*`、`mcp__wincu__*` 或 MCP 资源工具。三个事项工具是之后加的；加入后没有在这个预设上重新数过工具数。
+- `dispatch_task` 即使调用方自身没有任何工具，也会给子会话 `standard`；必填的 `effort` 实测落到了子会话（`medium` 被 profile 映射为 `high`）。
+- 台账生命周期端到端实测：`open_task` → 带着 `R1` 的派发被归入该事 → 子会话运行时 `list_tasks` 显示“进行中” → `subagent/end` 之后显示“等你确认”并带上工人的收尾文字，事情本身仍未结束。
+- `mark_task_done` 在真实会话中成功记录过用户宣告：4 件事被标为 `done`，每件都带着 `closedAt` 和用户原话引文。
+- 截断不等于完成：观察到六个子会话触到模型 16 000 token 的输出上限并以 `max-tokens` 结束，其中五个最后一条消息只有思考块，没有工具调用也没有文字。为此加了“中断”状态，这种步骤永远不会被显示成“等你确认”。
+- 截断也可能把可见回答劈成两半：后来的一个子会话以 `max-tokens` 结束时，已有 47 481 字符的思考，以及 7 950 字符已经写出的可见报告。平台保留了这部分输出并提示可以“继续”。因此恢复措辞覆盖两种情形：有部分输出就接着写；什么都没交回才要求一行最小回复。
+- 压缩同样作用于子智能体：日志里的子会话分别被自动压缩过 1、2、6、6、9 次，每次之后都在同一会话里继续执行了更多步骤。有一次编排器报告工人“上下文耗尽”，追下去实际是 `max-tokens` 输出截断。
 
-Not verified: `mark_task_done` on a real user declaration, and the preset's tool count after the matter tools were added.
+未验证：事项工具加入后预设的准确工具数；`config.efforts` 覆盖路径。
 
-## License
+## 许可证
 
 MIT
