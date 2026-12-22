@@ -270,7 +270,7 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-.dso-shell{box-sizing:border-box;width:100%;max-width:100%;display:flex;flex-direction:column-reverse;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:20px;text-align:left;-webkit-font-smoothing:antialiased}
+.dso-shell{box-sizing:border-box;width:calc(100% - var(--dsh-composer-side-clearance, 0px) - var(--dsh-composer-side-clearance, 0px));max-width:var(--dsh-composer-card-max-width, 100%);margin:0 auto;display:flex;flex-direction:column-reverse;overflow:hidden;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;line-height:20px;text-align:left;-webkit-font-smoothing:antialiased}
 .dso-shell *,.dso-shell *::before,.dso-shell *::after{box-sizing:border-box}
 .dso-header{display:flex;align-items:center;flex-wrap:wrap;gap:3px 10px;width:100%;min-height:38px;margin:0;padding:8px 13px;border:0;border-radius:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;appearance:none;-webkit-appearance:none}
 .dso-shell[data-attention="true"] .dso-header{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 7%,var(--dsw-alias-bg-layer-1))}
