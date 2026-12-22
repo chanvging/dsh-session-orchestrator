@@ -68,6 +68,12 @@ A deployment that wants a different set overrides it:
     efforts: [low, high, xhigh, max]
 ```
 
+## Reuse a worker; compaction is automatic
+
+A subagent that finished a step is idle, not retired — and a subagent whose history is long is not exhausted. DeepSeek Harness compacts a session's older history into a summary when it approaches the model window and lets the same session continue; this applies to subagents exactly as it does to the orchestrator. With the default policy and a 300 000-token window with a 16 000-token output cap, that threshold works out to about 218 000 tokens. Observed in real logs: one child was compacted six times and then ran 142 more steps; others were compacted six and nine times and kept working.
+
+The orchestrator has no compaction tool and needs none. The persona therefore forbids replacing a worker because its context is long, because it just finished, or because a step was cut off. `dispatch_task` is for new kinds of work or for deliberately splitting an oversized job; continuation goes to the same worker through `send_message`, carrying its built-up context and its compaction summaries forward.
+
 ## State on disk
 
 One directory per orchestrating session:
@@ -113,6 +119,7 @@ Requires DeepSeek Harness `^0.3.0-rc.2`.
 - `dispatch_task` gave a child `standard` even when the calling session had no tools of its own, and required `effort` was measured landing on the child (`medium` mapped to `high` by the profile).
 - The ledger lifecycle was measured end to end: `open_task` → dispatch filed under `R1` → `list_tasks` showed 进行中 while the child ran → after `subagent/end`, 等你确认 with the worker's closing text, the matter itself still unfinished.
 - Truncation is not completion: six child sessions were observed hitting the model's 16 000-token output cap with `max-tokens`; five ended with a reasoning-only message and no tool call or text. The 中断 state was added so such a step can never be shown as 等你确认.
+- Compaction reaches subagents: child sessions in the logs show 1, 2, 6 and 9 automatic compactions, each followed by more steps in the same session. One orchestrator report of a worker "running out of context" was traced to `max-tokens` output truncation instead.
 
 Not verified: `mark_task_done` on a real user declaration, and the preset's tool count after the matter tools were added.
 

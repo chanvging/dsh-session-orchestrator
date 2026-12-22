@@ -96,6 +96,22 @@ The `max-tokens` case is the one that bites a thinking model. Observed in the lo
 
 The consequence is deliberate: a matter never becomes done by itself. `list_tasks` keeps it in 等你确认 or 中断 and the manager is told to ask or recover, rather than inferring a completion it has no standing to declare.
 
+## Reuse beats replacement
+
+Subagents are full sessions and the platform's `dsh-compaction-basic` runs on them too. It compacts the oldest balanced history into a summary message when token pressure crosses the route's threshold, keeps the recent tail verbatim, and the same agent continues. Under the deployed model policy (`contextWindow` 300 000, `maxTokens` 16 000, headroom 65 536) the threshold is `min(300000 × 0.8, 300000 − 16000 − 65536) = 218 464` tokens and the retained tail budget is `(300000 − 16000) × 0.16 = 45 440`. A provider-confirmed overflow also triggers one maximal-head compaction and retry.
+
+Measured in the session logs: child sessions compacted 1, 2, 6, 6 and 9 times; after the last compaction of each, the same child ran 28, 26, 142, 49 and 8 more steps. So a manager that starts a new subagent whenever the old one is long or idle throws away exactly the accumulated context the platform worked to keep.
+
+The manager cannot invoke compaction: `/compact` is a user command and no model-facing compaction tool exists. It does not need to — it continues the same worker with `send_message` and the platform compacts when pressure requires it. The persona carries this as a rule, and the dispatch template tells workers not to stop early or ask for a new session merely because their context is growing.
+
+Diagnosis must come from the recorded step state, not from a guess:
+
+| step state | what it means | manager's move |
+|---|---|---|
+| `completed` | the worker delivered; it is idle | send the same worker the next piece |
+| `max-tokens` | output budget spent on hidden reasoning; no result | wake the same worker for one minimal reply; never call it context exhaustion |
+| `error` persisting after automatic compaction and overflow retry | a real context failure | split the remainder and re-dispatch smaller |
+
 ## One directory per session
 
 `<workspace>/.dsh-orchestrator/<session>/sessions.json` and `tasks.json`.
