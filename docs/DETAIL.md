@@ -1,6 +1,6 @@
 # 会话编排器（Session orchestrator）
 
-新增一个 **Orchestrator（编排器）** 智能体预设和六个工具。这个预设是一个只把工作交给子智能体、自己不干活的会话，因此始终空得出手来接你的下一个需求。
+新增一个 **Orchestrator（编排器）** 智能体预设和六个工具，以及输入框上方的任务面板。这个预设是一个只把工作交给子智能体、自己不干活的会话，因此始终空得出手来接你的下一个需求。
 
 ## 一个包，两个角色
 
@@ -8,7 +8,7 @@ bundle 的 patch 把这个模块加载两次：
 
 | 行 | 角色 | 做什么 |
 |---|---|---|
-| `session-orchestrator` | Host，未设 `role` | 为所有会话注册 `dispatch_task`、`remember_session`、`recall_sessions`、`open_task`、`list_tasks`、`mark_task_done` |
+| `session-orchestrator` | Host，未设 `role` | 为所有会话注册 `dispatch_task`、`remember_session`、`recall_sessions`、`open_task`、`list_tasks`、`mark_task_done`；在 Web Host 上注册本会话的任务面板读取与操作路由 |
 | `preset-orchestrator` → `orchestrator-scope` | 预设内部，`role: scope` | 只调用 `ctx.tools.restrict({deny})` 收窄那一个预设 |
 
 两行都注册工具会冲突；从 Host 行去限制会收窄所有会话，而不是只收窄一个预设。由 patch 里的 `role` 决定走哪条路。
@@ -96,7 +96,7 @@ schema 层的 `required` 后来被证明不够。在改动之前启动的会话�
 | 层级 | 谁写的 | 表达什么 |
 |---|---|---|
 | 步骤（一次子智能体运行） | 平台：`subagent/start`、`subagent/end` | running、`completed` / `error` / …，以及工人交回的收尾文字 |
-| 事情（`R1`、`R2`…） | 用户，通过 `mark_task_done` | 已结束——没有别的途径能让它结束 |
+| 事情（`R1`、`R2`…） | 用户：聊天里宣告后经 `mark_task_done` 转录，或在任务面板点击确认 | 已结束——没有别的途径能让它结束 |
 
 `open_task` 开立事情并返回编号；带 `task` 的 `dispatch_task` 把该次派发作为步骤归档到事下，`role` 写明它做什么；`list_tasks` 派生出分组：
 
@@ -105,7 +105,27 @@ schema 层的 `required` 后来被证明不够。在改动之前启动的会话�
 - **等你确认** — 每个步骤都以 `completed` 结束，而用户还没说这件事结束。这个状态是派生的，永不存储，因为“步骤都做完”不是“事情做完”
 - **已结束** — 只在用户说了之后才成立
 
-`mark_task_done` 只做一件事：转录用户的宣告。`userSaid` 必须逐字引用用户原话，且不能为空。代码无法核实这段引文真的出现在用户消息里——这道防线是 persona 加可审计的记录：编造的引文会留在台账里，一眼可见，但台账已经错了。
+聊天里的 `mark_task_done` 只做一件事：转录用户的宣告。`userSaid` 必须逐字引用用户原话，且不能为空。代码无法核实这段引文真的出现在用户消息里——这道防线是 persona 加可审计的记录：编造的引文会留在台账里，一眼可见，但台账已经错了。面板按钮是另一条真人入口：它记录自己的来源，不需要也不允许模型代写引文。
+
+### 面板与完成来源（v0.6.0）
+
+浏览器端由 `client.js` 注册到 `conversation.input.dock` 插槽，只负责展示与发请求；事实仍以磁盘上的 `tasks.json` 为准。客户端每秒读取一次当前会话的快照，页面隐藏时暂停，恢复可见时立即刷新；`generatedAt` 不参与变更比较，实质字段没变就不重渲染整棵树。连续失败两次后摘要条上直接显示「离线」并退避重试，旧快照保留为最近一次结果，不伪装成实时状态；如果还没拿到第一份快照，此时也只显示摘要条和离线状态，不编造零计数。
+
+Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-orchestrator/api`：
+
+| 方法与路径 | 请求 | 结果 |
+|---|---|---|
+| `GET /state?session=…` | 查询当前会话；会话 id 必须能解析到已有会话及其工作区 | `{ ok: true, snapshot }`；未知、非法或路径穿越的 id 只得到空任务列表，不泄露其他目录 |
+| `POST /complete` | `{ sessionId, taskId }` | 仅把派生状态为 `awaiting-user` 的事情写为 `state: 'done'`、`closedBy: 'panel'`、`closedAt`、`updatedAt`，删除既有的 `userSaid`；成功返回 `{ ok: true, changed: true, undoUntil, snapshot }`。`undoUntil` 是本次 `closedAt + 15000`；已经 `done` 的重复提交不改写，返回 `changed: false`，面板结束时仍给出原截止时间，否则为 `0` |
+| `POST /undo` | `{ sessionId, taskId }` | 仅当事情因面板而结束且 `0 ≤ now - closedAt ≤ 15000`，恢复 `state: 'open'` 并删除 `closedBy`、`closedAt`、`userSaid`，返回 `{ ok: true, snapshot }`；过期返回 409 `expired`，来源不是 `panel` 或已经撤销返回 409 `not-panel` |
+
+面板 API 不是公开的模型工具：请求必须带自定义头 `x-dsh-orchestrator-panel: 1`，有 `Origin` 时必须与 `Host` 同源，并由 DSH Web 服务器原有的会话认证把关；状态响应 `no-store`。写入只发生在当前 `sessionId` 对应的台账里。模型仍只有原来的六个工具，不能调用面板端点。
+
+`complete` 对进行中、已中断、等你确认但还没有步骤的事，以及任何派生状态不是 `awaiting-user` 的开放记录，一律返回 409 `not-awaiting` 和最新快照，不写盘。这样轮询稍有延迟也不会把仍在跑的步骤标成已结束。客户端只在请求成功且服务端给出的截止时间尚未过去时显示撤销；计时用响应对应的剩余窗口，不用可能过期的渲染时间。若请求已经落盘但响应丢失或无法解析，界面提示正在核对而不是谎报失败；下一次快照若出现窗口内的面板完成，也会恢复撤销入口。撤销条在面板折叠时仍留在任务摘要上方，完成、撤销、过期或按 Esc 收起后有明确的键盘焦点去处：可撤销时到「撤销」，否则到摘要按钮。
+
+快照只暴露界面需要的字段：事情的 `id/title/doneWhen/state/createdAt/updatedAt/closedAt/closedBy/userSaid`，步骤的 `childId/name/role/state/startedAt/endedAt/summary`。`state` 是派生的 `awaiting-user/open/interrupted/done`；原始 `done` 才算已结束。已结束的来源有三种显示：`closedBy: 'panel'` 显示从面板结束；聊天完成且有 `userSaid` 时显示你的原话；旧记录缺少 `closedBy` 时按 `message` 处理。若模型对已经由面板结束的事情再次调用 `mark_task_done`，返回原记录且 `userSaid` 仍为空，不会把面板结束改写成聊天完成。
+
+派发子智能体与面板并发时，`dispatch_task` 在等待启动前已结束的事情上拒绝继续派发；启动返回后先重读台账，再只追加自己的步骤。等待期间面板若已经完成这件事，结束来源和 `closedAt` 保持不动；若完成又被撤销，新步骤仍会写上，但不会让旧的结束记录复活。模型调用 `mark_task_done` 也只转录明确的聊天宣告，不覆盖面板留下的来源或时间。
 
 ### `max-tokens`：两种截断形态
 

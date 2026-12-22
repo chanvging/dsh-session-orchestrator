@@ -115,6 +115,9 @@ const SESSIONS_FILE = 'sessions.json'
 const TASKS_FILE = 'tasks.json'
 const SESSIONS_VERSION = 3
 const TASKS_VERSION = 1
+const PANEL_ROUTE = '/dsh-session-orchestrator/api'
+const PANEL_HEADER = 'x-dsh-orchestrator-panel'
+const PANEL_UNDO_MS = 15000
 
 /**
  * The reasoning-effort ids the tool offers.
@@ -316,6 +319,227 @@ function recordStep(ctx, parentSessionId, childId, patch) {
     if (touched) writeTasks(cwd, owner, doc)
   } catch {
     /* a listener that throws must never disturb the run it observes */
+  }
+}
+
+function closedByOf(task) {
+  if (task.state !== 'done') return ''
+  if (typeof task.closedBy === 'string' && task.closedBy.length > 0) return task.closedBy
+  return 'message'
+}
+
+function panelTask(task) {
+  const steps = Array.isArray(task.steps) ? task.steps : []
+  return {
+    id: String(task.id ?? ''),
+    title: String(task.title ?? ''),
+    doneWhen: String(task.doneWhen ?? ''),
+    state: displayState(task),
+    createdAt: Number.isFinite(task.createdAt) ? task.createdAt : 0,
+    updatedAt: Number.isFinite(task.updatedAt) ? task.updatedAt : 0,
+    closedAt: Number.isFinite(task.closedAt) ? task.closedAt : 0,
+    closedBy: closedByOf(task),
+    userSaid: String(task.userSaid ?? ''),
+    steps: steps.map((step) => ({
+      childId: String(step.childId ?? ''),
+      name: String(step.name || step.childId || ''),
+      role: String(step.role ?? ''),
+      state: String(step.state ?? ''),
+      startedAt: Number.isFinite(step.startedAt) ? step.startedAt : 0,
+      endedAt: Number.isFinite(step.endedAt) ? step.endedAt : 0,
+      summary: String(step.summary ?? ''),
+    })),
+  }
+}
+
+function panelSnapshot(ctx, sessionId) {
+  let cwd
+  try {
+    const session = ctx.sessions.get(sessionId)
+    if (session === undefined || session === null) cwd = undefined
+    else cwd = workspaceOf(session)
+  } catch {
+    cwd = undefined
+  }
+  const tasks = cwd === undefined ? [] : readTasks(cwd, sessionId).tasks.map(panelTask)
+  return { version: 1, sessionId: String(sessionId), generatedAt: Date.now(), tasks }
+}
+
+function completeTaskFromPanel(cwd, owner, id, now = Date.now()) {
+  const doc = readTasks(cwd, owner)
+  const task = findTask(doc, id)
+  if (task === undefined) return { changed: false, found: false }
+  if (task.state === 'done') {
+    return {
+      changed: false,
+      found: true,
+      id: String(task.id),
+      closedBy: closedByOf(task),
+      closedAt: Number.isFinite(task.closedAt) ? task.closedAt : 0,
+    }
+  }
+  if (displayState(task) !== 'awaiting-user') {
+    return { changed: false, found: true, id: String(task.id), conflict: displayState(task) }
+  }
+  task.state = 'done'
+  task.closedAt = now
+  task.closedBy = 'panel'
+  task.updatedAt = now
+  delete task.userSaid
+  writeTasks(cwd, owner, doc)
+  return { changed: true, found: true, id: String(task.id), closedBy: 'panel', closedAt: now }
+}
+
+function undoPanelCompletion(cwd, owner, id, now = Date.now()) {
+  const doc = readTasks(cwd, owner)
+  const task = findTask(doc, id)
+  if (task === undefined) return 'not-found'
+  if (task.state !== 'done' || task.closedBy !== 'panel') return 'not-panel'
+  if (!Number.isFinite(task.closedAt) || now - task.closedAt > PANEL_UNDO_MS || now < task.closedAt) return 'expired'
+  task.state = 'open'
+  task.updatedAt = now
+  delete task.closedAt
+  delete task.closedBy
+  delete task.userSaid
+  writeTasks(cwd, owner, doc)
+  return 'ok'
+}
+
+function panelHeader(req, name) {
+  const value = req.headers[name]
+  if (Array.isArray(value)) return String(value[0] ?? '')
+  return typeof value === 'string' ? value : ''
+}
+
+function sendPanelJson(res, status, payload) {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(body),
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(body)
+}
+
+function readPanelBody(req, limit = 8192) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('too-large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        const parsed = raw.trim() === '' ? {} : JSON.parse(raw)
+        resolve(parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {})
+      } catch {
+        reject(new Error('bad-json'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function panelCwd(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256) return undefined
+  try {
+    const session = ctx.sessions.get(sessionId)
+    if (session === undefined || session === null) return undefined
+    return workspaceOf(session)
+  } catch {
+    return undefined
+  }
+}
+
+function panelHandler(ctx) {
+  return async (req, res) => {
+    if (panelHeader(req, PANEL_HEADER) !== '1') {
+      sendPanelJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'panel request required' } })
+      return
+    }
+    const origin = panelHeader(req, 'origin')
+    if (origin !== '') {
+      try {
+        if (new URL(origin).host !== panelHeader(req, 'host')) {
+          sendPanelJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'cross-origin request refused' } })
+          return
+        }
+      } catch {
+        sendPanelJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'invalid origin' } })
+        return
+      }
+    }
+    let url
+    try {
+      url = new URL(req.url === undefined ? '/' : req.url, 'http://dsh.internal')
+    } catch {
+      sendPanelJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'bad URL' } })
+      return
+    }
+    const pathname = url.pathname
+    if (pathname === `${PANEL_ROUTE}/state`) {
+      if (req.method !== 'GET') {
+        sendPanelJson(res, 405, { ok: false, error: { code: 'method', message: 'GET required' } })
+        return
+      }
+      const sessionId = url.searchParams.get('session') ?? ''
+      sendPanelJson(res, 200, { ok: true, snapshot: panelSnapshot(ctx, sessionId) })
+      return
+    }
+    if (pathname === `${PANEL_ROUTE}/complete` || pathname === `${PANEL_ROUTE}/undo`) {
+      if (req.method !== 'POST') {
+        sendPanelJson(res, 405, { ok: false, error: { code: 'method', message: 'POST required' } })
+        return
+      }
+      let body
+      try {
+        body = await readPanelBody(req)
+      } catch (error) {
+        sendPanelJson(res, 400, { ok: false, error: { code: 'bad-request', message: error.message } })
+        return
+      }
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      const taskId = typeof body.taskId === 'string' ? body.taskId : ''
+      const cwd = panelCwd(ctx, sessionId)
+      if (cwd === undefined || taskId.length === 0) {
+        sendPanelJson(res, 404, { ok: false, error: { code: 'not-found', message: 'session or task not found' } })
+        return
+      }
+      if (pathname.endsWith('/complete')) {
+        const outcome = completeTaskFromPanel(cwd, sessionId, taskId)
+        if (!outcome.found) {
+          sendPanelJson(res, 404, { ok: false, error: { code: 'not-found', message: 'task not found' } })
+          return
+        }
+        if (outcome.conflict !== undefined) {
+          sendPanelJson(res, 409, { ok: false, error: { code: 'not-awaiting', message: 'task is not awaiting confirmation' }, snapshot: panelSnapshot(ctx, sessionId) })
+          return
+        }
+        const undoUntil = outcome.closedBy === 'panel' && Number.isFinite(outcome.closedAt) && outcome.closedAt > 0 ? outcome.closedAt + PANEL_UNDO_MS : 0
+        sendPanelJson(res, 200, { ok: true, changed: outcome.changed, undoUntil, snapshot: panelSnapshot(ctx, sessionId) })
+        return
+      }
+      const outcome = undoPanelCompletion(cwd, sessionId, taskId)
+      if (outcome === 'not-found') {
+        sendPanelJson(res, 404, { ok: false, error: { code: 'not-found', message: 'task not found' } })
+        return
+      }
+      if (outcome === 'not-panel' || outcome === 'expired') {
+        sendPanelJson(res, 409, { ok: false, error: { code: outcome, message: outcome === 'expired' ? 'undo window has passed' : 'task was not completed from this panel' }, snapshot: panelSnapshot(ctx, sessionId) })
+        return
+      }
+      sendPanelJson(res, 200, { ok: true, snapshot: panelSnapshot(ctx, sessionId) })
+      return
+    }
+    sendPanelJson(res, 404, { ok: false, error: { code: 'not-found', message: 'unknown method' } })
   }
 }
 
@@ -536,7 +760,7 @@ export function apply(ctx, config) {
            */
           const owner = ownerId(ctx, exec.agent)
           const cwd = workspaceOf(ctx.sessions.get(exec.agent.id))
-          let taskRecord
+          let taskId = ''
           if (typeof args.task === 'string' && args.task.trim().length > 0) {
             const doc = readTasks(cwd, owner)
             const found = findTask(doc, args.task)
@@ -546,7 +770,10 @@ export function apply(ctx, config) {
                 `no task "${args.task}" in this session${open.length > 0 ? `; open matters: ${open.join(', ')}` : '; call open_task first'}.`,
               )
             }
-            taskRecord = { doc, task: found }
+            if (displayState(found) === 'done') {
+              throw new Error(`task ${found.id} is already done; open a new matter instead of dispatching more work under it.`)
+            }
+            taskId = String(found.id)
           }
 
           const activation = await service.startActivation({
@@ -563,17 +790,21 @@ export function apply(ctx, config) {
             maxDepth: service.resolveMaxDepth(),
           })
 
-          if (taskRecord !== undefined) {
-            taskRecord.task.steps = Array.isArray(taskRecord.task.steps) ? taskRecord.task.steps : []
-            taskRecord.task.steps.push({
-              childId: String(activation.childId),
-              name: String(activation.name ?? label),
-              role: typeof args.role === 'string' ? args.role : '',
-              state: 'running',
-              startedAt: Date.now(),
-            })
-            taskRecord.task.updatedAt = Date.now()
-            writeTasks(cwd, owner, taskRecord.doc)
+          if (taskId !== '') {
+            const fresh = readTasks(cwd, owner)
+            const target = findTask(fresh, taskId)
+            if (target !== undefined) {
+              target.steps = Array.isArray(target.steps) ? target.steps : []
+              target.steps.push({
+                childId: String(activation.childId),
+                name: String(activation.name ?? label),
+                role: typeof args.role === 'string' ? args.role : '',
+                state: 'running',
+                startedAt: Date.now(),
+              })
+              target.updatedAt = Date.now()
+              writeTasks(cwd, owner, fresh)
+            }
           }
 
           return {
@@ -582,7 +813,7 @@ export function apply(ctx, config) {
             mode,
             agentPreset: WORKER_PRESET,
             effort: args.effort,
-            task: taskRecord === undefined ? '' : String(taskRecord.task.id),
+            task: taskId,
           }
         },
       }),
@@ -789,8 +1020,9 @@ export function apply(ctx, config) {
                     last: { type: 'string' },
                     lastState: { type: 'string' },
                     userSaid: { type: 'string' },
+                    closedBy: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'userSaid'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'userSaid', 'closedBy'],
                 },
               },
             },
@@ -819,6 +1051,7 @@ export function apply(ctx, config) {
                 }
                 if (task.last) lines.push(`     最后一步：${task.last}`)
                 if (task.userSaid) lines.push(`     用户确认：「${task.userSaid}」`)
+                else if (task.closedBy === 'panel') lines.push('     用户已在任务面板点击「完成这件事」')
                 if (state === 'awaiting-user') lines.push('     ⚠ 未结束——等用户确认，不要自己标为完成')
                 if (state === 'interrupted') {
                   lines.push(
@@ -853,6 +1086,7 @@ export function apply(ctx, config) {
               last,
               lastState: lastStep === undefined ? '' : String(lastStep.state),
               userSaid: String(task.userSaid ?? ''),
+              closedBy: closedByOf(task),
             }
           })
           return { path: tasksFile(cwd, owner), open: tasks.filter((task) => task.state !== 'done').length, tasks }
@@ -891,7 +1125,9 @@ export function apply(ctx, config) {
             },
             required: ['id', 'title', 'userSaid', 'open'],
           },
-          render: (_args, value) => TEXT(`已按用户确认结束 ${value.id}：${value.title}（「${value.userSaid}」）。仍未结束的事 ${value.open} 件。`),
+          render: (_args, value) => TEXT(value.userSaid
+            ? `已按用户确认结束 ${value.id}：${value.title}（「${value.userSaid}」）。仍未结束的事 ${value.open} 件。`
+            : `${value.id} 已由用户在任务面板确认结束，无需重复标记。仍未结束的事 ${value.open} 件。`),
         },
         async execute(args, exec) {
           const agent = exec.agent
@@ -909,14 +1145,25 @@ export function apply(ctx, config) {
             task.state = 'done'
             task.closedAt = Date.now()
             task.userSaid = userSaid
+            task.closedBy = 'message'
             task.updatedAt = Date.now()
             writeTasks(cwd, owner, doc)
           }
-          return { id: String(task.id), title: String(task.title ?? ''), userSaid, open: doc.tasks.filter((row) => row.state !== 'done').length }
+          return { id: String(task.id), title: String(task.title ?? ''), userSaid: String(task.userSaid ?? ''), open: doc.tasks.filter((row) => row.state !== 'done').length }
         },
       }),
     'session-orchestrator: mark_task_done',
   )
+
+  ctx.inject(['webServer'], (webCtx) => {
+    const webServer = webCtx.get('webServer')
+    if (webServer === undefined || webServer === null || typeof webServer.register !== 'function') return
+    const handler = panelHandler(ctx)
+    webCtx.effect(
+      () => webServer.register({ kind: 'prefix', path: PANEL_ROUTE, handler, auth: 'required' }),
+      'dsh-session-orchestrator: panel routes',
+    )
+  })
 
   /*
    * The platform tells us when a step runs and how it ended; nothing here can

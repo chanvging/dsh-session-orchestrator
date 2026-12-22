@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Orchestrator",
+    "description": "Delegates work to subagents, keeps a per-session ledger of matters, and shows a collapsible task panel above the composer."
+  }
+}

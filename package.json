@@ -1,11 +1,17 @@
 {
   "name": "dsh-session-orchestrator",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "Adds an Orchestrator agent preset and tools: a session that delegates work to subagents instead of doing it, tracks the matters you asked for, and never marks one finished unless you say so.",
   "type": "module",
   "main": "index.js",
+  "scripts": {
+    "test": "node tests/panel.test.mjs"
+  },
   "exports": {
-    ".": "./index.js"
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "engines": {
     "dsh": "^0.3.0-rc.2"
@@ -13,11 +19,23 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-modules"
+      ]
     }
   },
   "files": [
     "index.js",
+    "client.js",
     "cordis.patch.yml",
+    "icon.svg",
+    "locale",
     "docs",
     "README.md",
     "LICENSE"
