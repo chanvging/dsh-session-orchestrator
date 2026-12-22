@@ -92,7 +92,9 @@ The user tracks things, not subagents. One matter (`R2 修复登录超时`) can 
 - **等你确认** — every step ended `completed` and the user has not said the matter is over. This state is derived, never stored, because "steps finished" is not "work finished"
 - **已结束** — only after the user said so
 
-The `max-tokens` case is the one that bites a thinking model. Observed in the logs: output tokens are shared between hidden reasoning and everything visible, and at a 16 000-token cap six child sessions were cut off mid-thought — five with a reasoning-only last message, zero tool calls or text. The step produced nothing, so it must not be read as a delivered result. The list renders 中断 with the recovery move: wake the dormant worker through `send_message` and ask for one minimal reply, and if the same worker is cut off twice, re-dispatch a smaller piece instead of waking it again. Lowering reasoning effort is not a cure — two of the six were `low` effort.
+The `max-tokens` case is the one that bites a thinking model. Observed in the logs: output tokens are shared between hidden reasoning and everything visible, and at a 16 000-token cap child sessions were cut off in two different shapes. Six were cut off mid-thought — five with a reasoning-only last message, zero tool calls or text, so the step produced nothing. A later child (`5791f522`, turn 1 step 119) ended with 47 481 characters of reasoning **and** 7 950 characters of visible report already written: a partial answer that stopped mid-way. The platform keeps that partial output in the worker's conversation and tells the user `继续` can let it finish.
+
+Either way the step is not a delivered result and `list_tasks` renders it as 中断, never 等你确认. The recovery move differs by what came back: if `last` shows partial output, `send_message` the same dormant worker with `继续` so it continues from where it stopped rather than rewriting; if nothing visible came back, ask for one minimal reply (the current conclusion or the single next action). If the same worker is cut off twice, re-dispatch a smaller piece instead of waking it again. Lowering reasoning effort is not a cure — two of the six were `low` effort.
 
 The consequence is deliberate: a matter never becomes done by itself. `list_tasks` keeps it in 等你确认 or 中断 and the manager is told to ask or recover, rather than inferring a completion it has no standing to declare.
 
@@ -109,7 +111,7 @@ Diagnosis must come from the recorded step state, not from a guess:
 | step state | what it means | manager's move |
 |---|---|---|
 | `completed` | the worker delivered; it is idle | send the same worker the next piece |
-| `max-tokens` | output budget spent on hidden reasoning; no result | wake the same worker for one minimal reply; never call it context exhaustion |
+| `max-tokens` | cut off by the output budget; partial visible output may be preserved, or nothing may have come back | wake the same worker: `继续` if partial output exists, one minimal reply if not; never call it context exhaustion |
 | `error` persisting after automatic compaction and overflow retry | a real context failure | split the remainder and re-dispatch smaller |
 
 ## One directory per session

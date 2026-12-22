@@ -35,7 +35,7 @@ One thing you ask for (`R2 修复登录超时`) can take three dispatches — re
 `list_tasks` groups matters by where they stand:
 
 - **进行中** — a step is still running, or none was started
-- **中断** — a step ended without completing (`max-tokens`, `error`, `aborted`, …). A `max-tokens` worker spent its whole output budget on hidden reasoning and produced nothing; the manager is told to wake it for one minimal reply, or split the remainder if it happens twice
+- **中断** — a step ended without completing (`max-tokens`, `error`, `aborted`, …). A `max-tokens` worker was cut off by the shared output budget: it may have left a partial answer, which the platform keeps in its conversation, or nothing at all when the budget went to hidden reasoning. The manager is told to wake the same worker — `继续` if partial output exists, one minimal reply if not — or split the remainder if it happens twice
 - **等你确认** — every step ended `completed` but you have not said the matter is over. Derived, never stored: steps finishing is not work finishing
 - **已结束** — only after you said so, recorded together with your words
 
@@ -119,6 +119,7 @@ Requires DeepSeek Harness `^0.3.0-rc.2`.
 - `dispatch_task` gave a child `standard` even when the calling session had no tools of its own, and required `effort` was measured landing on the child (`medium` mapped to `high` by the profile).
 - The ledger lifecycle was measured end to end: `open_task` → dispatch filed under `R1` → `list_tasks` showed 进行中 while the child ran → after `subagent/end`, 等你确认 with the worker's closing text, the matter itself still unfinished.
 - Truncation is not completion: six child sessions were observed hitting the model's 16 000-token output cap with `max-tokens`; five ended with a reasoning-only message and no tool call or text. The 中断 state was added so such a step can never be shown as 等你确认.
+- Truncation can also cut a visible answer in half: a later child ended at `max-tokens` with 47 481 characters of reasoning plus 7 950 characters of visible report already written. The platform keeps that partial output and offers `继续`. The recovery wording therefore covers both cases: continue partial work, or ask for one minimal reply when nothing came back.
 - Compaction reaches subagents: child sessions in the logs show 1, 2, 6 and 9 automatic compactions, each followed by more steps in the same session. One orchestrator report of a worker "running out of context" was traced to `max-tokens` output truncation instead.
 
 Not verified: `mark_task_done` on a real user declaration, and the preset's tool count after the matter tools were added.
