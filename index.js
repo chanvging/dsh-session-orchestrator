@@ -10,7 +10,9 @@
  *
  * What the platform's own `subagent` tool does NOT offer is `agentPreset`, so a
  * child cannot get its own tool set, and the work order has no fixed shape. This
- * plugin supplies exactly those two things and nothing else.
+ * plugin adds the fixed worker preset, a bounded work order with a checkable
+ * acceptance and checkpoints, Host-enforced timeboxes, and a small matter ledger
+ * that survives context compression.
  */
 
 /** Wrap one string in the tool's content-block shape. */
@@ -21,7 +23,7 @@ const TEXT = (text) => [{ type: 'text', text }]
 
 export const name = 'dsh-session-orchestrator'
 
-export const inject = ['tools', 'subagents', 'sessions']
+export const inject = ['tools', 'subagents', 'sessions', 'agents']
 
 /**
  * Indirect execution channels the orchestrator preset refuses.
@@ -104,6 +106,7 @@ function denyListFor(ctx) {
 }
 
 const DISPATCH = 'dispatch_task'
+const CONTINUE = 'continue_task'
 const REMEMBER = 'remember_session'
 const RECALL = 'recall_sessions'
 const OPEN_TASK = 'open_task'
@@ -129,6 +132,126 @@ const PANEL_UNDO_MS = 15000
  * plugin's `efforts` config.
  */
 const EFFORTS = ['off', 'low', 'medium', 'high', 'xhigh', 'max']
+
+const TASK_MODES = ['investigate', 'implement', 'review', 'verify', 'commit']
+const MODE_BUDGETS = {
+  investigate: { soft: 6, hard: 10 },
+  implement: { soft: 20, hard: 35 },
+  review: { soft: 12, hard: 20 },
+  verify: { soft: 12, hard: 20 },
+  commit: { soft: 5, hard: 10 },
+}
+const MODE_LABELS = {
+  investigate: '调查',
+  implement: '实现',
+  review: '评审',
+  verify: '验证',
+  commit: '提交',
+}
+const MINUTES_MAX = 240
+
+let runSerial = 0
+
+function newRunKey() {
+  runSerial += 1
+  return `${Date.now().toString(36)}-${runSerial.toString(36)}`
+}
+
+function normalizeMode(value) {
+  if (TASK_MODES.includes(value)) return value
+  throw new Error(`\`mode\` must be one of ${TASK_MODES.join(' / ')}; got ${JSON.stringify(value)}.`)
+}
+
+function parseMinutes(value, field) {
+  if (value === undefined) return undefined
+  if (!Number.isInteger(value) || value < 1 || value > MINUTES_MAX) {
+    throw new Error(`\`${field}\` must be a whole number of minutes from 1 to ${MINUTES_MAX}.`)
+  }
+  return value
+}
+
+function resolveBudget(mode, softValue, hardValue) {
+  const defaults = MODE_BUDGETS[mode] ?? MODE_BUDGETS.implement
+  const softGiven = parseMinutes(softValue, 'softMinutes')
+  const hardGiven = parseMinutes(hardValue, 'hardMinutes')
+  const softMinutes = softGiven ?? (hardGiven === undefined ? defaults.soft : Math.max(1, Math.floor(hardGiven * 0.6)))
+  const hardMinutes = hardGiven ?? Math.max(defaults.hard, softMinutes + 1)
+  if (softMinutes > MINUTES_MAX || hardMinutes > MINUTES_MAX) {
+    throw new Error(`both timeboxes must be at most ${MINUTES_MAX} minutes.`)
+  }
+  if (softMinutes >= hardMinutes) {
+    throw new Error('`softMinutes` must be less than `hardMinutes`.')
+  }
+  return { softMinutes, hardMinutes }
+}
+
+function requireAcceptance(value) {
+  const acceptance = typeof value === 'string' ? value.trim() : ''
+  if (acceptance.length < 2) throw new Error('`acceptance` is required: state one to three checkable completion conditions.')
+  return acceptance
+}
+
+export function createWatchdog(options = {}) {
+  const setTimer = typeof options.setTimer === 'function' ? options.setTimer : setTimeout
+  const clearTimer = typeof options.clearTimer === 'function' ? options.clearTimer : clearTimeout
+  const entries = new Map()
+
+  function clearEntry(entry) {
+    if (entry.softTimer !== null) clearTimer(entry.softTimer)
+    if (entry.hardTimer !== null) clearTimer(entry.hardTimer)
+    entry.softTimer = null
+    entry.hardTimer = null
+  }
+
+  function settle(childId) {
+    const entry = entries.get(String(childId))
+    if (entry === undefined) return false
+    clearEntry(entry)
+    entries.delete(String(childId))
+    return true
+  }
+
+  function track(run) {
+    const childId = String(run.childId)
+    settle(childId)
+    const now = Date.now()
+    const startedAt = Number.isFinite(run.startedAt) ? run.startedAt : now
+    const entry = {
+      ...run,
+      childId,
+      startedAt,
+      softTimer: null,
+      hardTimer: null,
+    }
+    entries.set(childId, entry)
+    const softDelay = Math.max(0, startedAt + entry.softMinutes * 60000 - now)
+    const hardDelay = Math.max(0, startedAt + entry.hardMinutes * 60000 - now)
+    entry.softTimer = setTimer(() => {
+      if (entries.get(childId) !== entry) return
+      Promise.resolve()
+        .then(() => (typeof entry.onSoft === 'function' ? entry.onSoft(entry) : undefined))
+        .catch(() => {})
+    }, softDelay)
+    entry.hardTimer = setTimer(() => {
+      if (entries.get(childId) !== entry) return
+      Promise.resolve()
+        .then(() => (typeof entry.onHard === 'function' ? entry.onHard(entry) : undefined))
+        .catch(() => {})
+    }, hardDelay)
+    return entry
+  }
+
+  function get(childId) {
+    return entries.get(String(childId))
+  }
+
+  function dispose() {
+    for (const entry of entries.values()) clearEntry(entry)
+    entries.clear()
+  }
+
+  return { track, settle, get, dispose }
+}
 
 /**
  * The preset every dispatched child gets, with no way to change it.
@@ -269,18 +392,17 @@ function findTask(doc, id) {
 
 /**
  * What the list shows: a matter is `done` only after the user said so.
- * `awaiting-user` is derived and means every step ended `completed`; a step
- * that ended any other way (`max-tokens`, `error`, `aborted`…) made `interrupted`
- * instead. Those two must not be folded together: a worker cut off by the output
- * limit spent its whole budget thinking and produced nothing, so its matter is
- * waiting for a new step, not for the user's confirmation.
+ * `awaiting-user` is derived from the latest step ending `completed`: an older
+ * interrupted attempt is superseded by the retry that follows it. A latest step
+ * that ended any other way (`max-tokens`, `error`, `aborted`…) makes the matter
+ * `interrupted`, because the current result is not a delivery.
  */
 function displayState(task) {
   if (task.state === 'done') return 'done'
   const steps = Array.isArray(task.steps) ? task.steps : []
   if (steps.length === 0) return 'open'
   if (steps.some((step) => !TERMINAL_STEPS.has(String(step.state)))) return 'open'
-  if (steps.every((step) => String(step.state) === 'completed')) return 'awaiting-user'
+  if (String(steps[steps.length - 1].state) === 'completed') return 'awaiting-user'
   return 'interrupted'
 }
 
@@ -301,24 +423,78 @@ function summarize(blocks) {
  * The platform knows when a run starts and how it ended; the matter's state is
  * not touched here, because finishing a step is not finishing the work.
  */
-function recordStep(ctx, parentSessionId, childId, patch) {
+function recordStep(ctx, parentSessionId, childId, patch, runKey) {
   try {
     const owner = String(parentSessionId)
     const cwd = workspaceOf(ctx.sessions.get(owner))
     const doc = readTasks(cwd, owner)
-    let touched = false
+    let target
     for (const task of doc.tasks) {
       for (const step of Array.isArray(task.steps) ? task.steps : []) {
-        if (String(step.childId) === String(childId)) {
-          Object.assign(step, patch)
-          task.updatedAt = Date.now()
-          touched = true
-        }
+        if (String(step.childId) !== String(childId)) continue
+        if (typeof runKey === 'string' && runKey.length > 0 && String(step.runKey ?? '') !== runKey) continue
+        target = { task, step }
       }
     }
-    if (touched) writeTasks(cwd, owner, doc)
+    if (target === undefined) return false
+    Object.assign(target.step, patch)
+    target.task.updatedAt = Date.now()
+    writeTasks(cwd, owner, doc)
+    return true
   } catch {
     /* a listener that throws must never disturb the run it observes */
+    return false
+  }
+}
+
+function appendResumeStep(ctx, parentSessionId, childId) {
+  try {
+    const owner = String(parentSessionId)
+    const cwd = workspaceOf(ctx.sessions.get(owner))
+    const doc = readTasks(cwd, owner)
+    let previous
+    for (const task of doc.tasks) {
+      if (displayState(task) === 'done') continue
+      for (const step of Array.isArray(task.steps) ? task.steps : []) {
+        if (String(step.childId) === String(childId)) previous = { task, step }
+      }
+    }
+    if (previous === undefined || !TERMINAL_STEPS.has(String(previous.step.state))) return undefined
+    const mode = TASK_MODES.includes(previous.step.mode) ? previous.step.mode : 'implement'
+    let budget
+    try {
+      budget = resolveBudget(mode, previous.step.softMinutes, previous.step.hardMinutes)
+    } catch {
+      budget = resolveBudget(mode)
+    }
+    const startedAt = Date.now()
+    const runKey = newRunKey()
+    previous.task.steps.push({
+      childId: String(childId),
+      name: String(previous.step.name || childId),
+      role: String(previous.step.role ?? ''),
+      mode,
+      softMinutes: budget.softMinutes,
+      hardMinutes: budget.hardMinutes,
+      state: 'running',
+      startedAt,
+      runKey,
+      watchdog: '',
+    })
+    previous.task.updatedAt = startedAt
+    writeTasks(cwd, owner, doc)
+    return {
+      taskId: String(previous.task.id),
+      runKey,
+      owner,
+      cwd,
+      mode,
+      softMinutes: budget.softMinutes,
+      hardMinutes: budget.hardMinutes,
+      startedAt,
+    }
+  } catch {
+    return undefined
   }
 }
 
@@ -350,9 +526,13 @@ function panelTask(task) {
       childId: String(step.childId ?? ''),
       name: String(step.name || step.childId || ''),
       role: String(step.role ?? ''),
+      mode: String(step.mode ?? ''),
       state: String(step.state ?? ''),
       startedAt: Number.isFinite(step.startedAt) ? step.startedAt : 0,
       endedAt: Number.isFinite(step.endedAt) ? step.endedAt : 0,
+      softMinutes: Number.isFinite(step.softMinutes) ? step.softMinutes : 0,
+      hardMinutes: Number.isFinite(step.hardMinutes) ? step.hardMinutes : 0,
+      watchdog: String(step.watchdog ?? ''),
       summary: String(step.summary ?? ''),
     })),
   }
@@ -605,49 +785,96 @@ function ownerId(ctx, agent) {
   return agent.id
 }
 
-/**
- * The dispatch template. Every line corresponds to a rule that cost real work to
- * learn in the P0 rounds: ambiguity resolved at the source rather than bounced
- * back as questions, a review that must actually run a reproduction, and a
- * report that cannot hide skipped cases.
- */
-function buildPrompt(args) {
-  const mode = args.mode === 'review' ? 'review' : args.mode === 'commit' ? 'commit' : 'implement'
+function buildPrompt(args, budget, mode) {
   const lines = []
   lines.push(`【任务】${args.request}`)
   if (args.background) lines.push(`【背景】${args.background}`)
   if (args.constraints) lines.push(`【约束】${args.constraints}`)
-  lines.push(`【验收】${args.acceptance || '按任务描述完成，并给出可核对的证据'}`)
+  lines.push(`【验收】${requireAcceptance(args.acceptance)}`)
+  lines.push(`【工作方式】\n${workRules(mode, budget, false).map((rule) => `- ${rule}`).join('\n')}`)
+  lines.push(reportShape(mode))
+  lines.push(checkpointShape())
+  return lines.join('\n\n')
+}
 
-  const rules = [
-    '歧义处理：动工前先找出可预见的歧义，按最合理假设自行裁定并在【遗留与风险】里写明裁定理由；不要为了确认歧义而停下来等人。',
-    '停止条件一：一旦【验收】可以被判定满足，立即停止，把还没做的事写进【遗留与风险】。继续追查验收之外的东西属于范围膨胀——那部分会由派发方决定是否另开一轮。',
-    '停止条件二：连续 3 次尝试没有产生新的可验证信息（同样的报错、同样的猜测、同一个地方打转）时，停下来，报告你已经排除了什么。不要靠换措辞重试。',
-    '输出纪律：每步只做一个决定，想清楚下一步就立即调用工具，不要在思考里反复推演同一分支——思考与回答共用输出上限，思考过长会让这一步被截断、回答不完整。最终回报只写结论与关键证据，不整段粘贴文件内容或日志。若收到“继续”，接着已有输出往下写，不要从头重写。',
-    '上下文纪律：不要因为对话变长、自估接近上下文上限而提前收尾、跳过验收或要求换新会话。平台会在接近上限时自动把较早历史压缩成摘要，本会话可以继续完成验收；把关键中间结论及时落盘或写进回报即可。',
-  ]
+function modeRules(mode) {
+  if (mode === 'investigate') {
+    return '本轮是调查期：只读。不得修改文件，不启动或停止服务，不写数据库，不跑全量测试；只做回答问题所需的定向检索和只读命令。'
+  }
   if (mode === 'implement') {
-    rules.push('本轮是实现期：不要执行任何 git 写操作（提交、分支、推送），把改动留在工作区即可。')
+    return '本轮是实现期：只做本片改动，不执行 git 写操作；除非【验收】明确要求，不跑全量测试，只跑与改动直接相关的定向测试。'
   }
   if (mode === 'review') {
-    rules.push(
-      '本轮是评审期：结论必须建立在**实际构造并运行复现**之上，贴出你执行的命令与真实输出；只读代码得出的“看起来有问题”不算发现。',
-    )
+    return '本轮是评审期：只读，不改源码或测试；结论必须建立在真实命令或实际复现上，贴出命令与输出；不扩大评审范围。'
   }
-  if (mode === 'commit') {
-    rules.push('本轮是提交期：先确认实现与验证都已完成，再执行 git 写操作，并在【证据】里贴出提交哈希与提交信息。')
+  if (mode === 'verify') {
+    return '本轮是验证期：只验证，不修源码；执行【验收】指定的测试或复现，报告真实结果；不要用阅读代码替代验证，也不跑无关测试。'
   }
-  lines.push(`【工作方式】\n${rules.map((rule) => `- ${rule}`).join('\n')}`)
+  return '本轮是提交期：只有实现与验证都已完成才执行 git 写操作；提交前确认改动属于本片，提交后在证据里给出哈希与提交信息。'
+}
 
-  lines.push(
-    [
-      '【回报】严格按以下四段结构回复，不要添加额外章节：',
+function workRules(mode, budget, continuation) {
+  const rules = [
+    '范围纪律：本步只完成【验收】中的条件，不把调查、修改、验证和整理合成一轮；不顺手重构，不扩展到相邻模块。',
+    '歧义处理：动工前找出会影响结论的歧义，按最小合理假设自行裁定并写入【遗留与风险】；若歧义会改变验收或需要新的产品决定，停止扩展，按检查点交回。',
+    '停止条件一：一旦【验收】可以被判定满足，立即停止，把还没做的事写进【遗留与风险】；继续追查验收之外的东西属于范围膨胀。',
+    '停止条件二：连续 2 次尝试没有产生新的可验证信息时停下来，报告已经排除了什么，不要靠换措辞重试。',
+    `时间预算：软预算 ${budget.softMinutes} 分钟，硬预算 ${budget.hardMinutes} 分钟。软预算到时你会收到 [TIMEBOX]：立即停止开新方向并收口，不能再开始新的检索、修改或测试；硬预算由宿主中断。`,
+    '检查点：范围即将越界、出现第二个独立问题、需要新的产品或权限决定，或预算到时，立即按检查点格式结束本轮，等主智能体决定；不要自行扩大范围。',
+    '输出纪律：每步只做一个决定，想清楚下一步就立即调用工具，不要在思考里反复推演同一分支；最终回报只写结论与关键证据，不整段粘贴文件内容或日志。若收到“继续”，接着已有输出往下写，不要从头重写。',
+    '上下文纪律：不要因为对话变长、自估接近上下文上限就提前收尾、跳过验收或要求换新会话；平台会在接近上限时压缩较早历史，本会话可以继续完成验收。',
+    modeRules(mode),
+  ]
+  if (continuation) {
+    rules.push('这是同一子会话的续做：复用已有上下文，不重做已确认的部分；上一轮结论只是本轮输入，不能代替本轮验收。')
+  }
+  return rules
+}
+
+function reportShape(mode) {
+  if (mode === 'investigate') {
+    return [
+      '【回报】严格控制篇幅，按以下三段回复：',
       '1) 结论',
-      '2) 证据（文件、命令、实际输出）；若涉及测试，必须给出用例总数、跳过数、断言是否结构化——禁止只写“测试全部通过”',
-      '3) 遗留与风险',
-      '4) 需要人决策的点（没有就写“无”）',
-    ].join('\n'),
-  )
+      '2) 证据（最多 5 条 file:line 或真实命令输出）',
+      '3) 未确认与越界（没有就写“无”）',
+    ].join('\n')
+  }
+  if (mode === 'verify') {
+    return [
+      '【回报】严格控制篇幅，按以下三段回复：',
+      '1) 结论（通过 / 不通过）',
+      '2) 证据（命令、用例总数、失败与跳过数）',
+      '3) 未确认与风险（没有就写“无”）',
+    ].join('\n')
+  }
+  return [
+    '【回报】严格按以下四段结构回复，结论先行，不写无关长报告：',
+    '1) 结论',
+    '2) 证据（文件、命令、实际输出）；若涉及测试，必须给出用例总数、跳过数、断言是否结构化——禁止只写“测试全部通过”',
+    '3) 遗留与风险',
+    '4) 需要人决策的点（没有就写“无”）',
+  ].join('\n')
+}
+
+function checkpointShape() {
+  return [
+    '【检查点】若提前收口，不套完整报告，最多 8 行：',
+    '当前结论 / 已完成 / 证据 / 未确认或越界 / 建议下一步（最多 2 项）',
+  ].join('\n')
+}
+
+function buildContinuationPrompt(args, budget, mode, task) {
+  const lines = []
+  lines.push(`【续做】${task.id} ${task.title}`)
+  if (args.role) lines.push(`【角色】${args.role}`)
+  lines.push(`【本轮只做】${args.request}`)
+  if (args.background) lines.push(`【背景】${args.background}`)
+  if (args.constraints) lines.push(`【约束】${args.constraints}`)
+  lines.push(`【验收】${requireAcceptance(args.acceptance)}`)
+  lines.push(`【工作方式】\n${workRules(mode, budget, true).map((rule) => `- ${rule}`).join('\n')}`)
+  lines.push(reportShape(mode))
+  lines.push(checkpointShape())
   return lines.join('\n\n')
 }
 
@@ -684,12 +911,110 @@ export function apply(ctx, config) {
       ? config.efforts
       : EFFORTS
 
+  const watchdog = createWatchdog({
+    setTimer: (fn, delay) => {
+      const handle = setTimeout(fn, delay)
+      if (handle !== null && typeof handle === 'object' && typeof handle.unref === 'function') handle.unref()
+      return handle
+    },
+  })
+  ctx.effect(() => () => watchdog.dispose(), 'session-orchestrator: clear timeboxes')
+
+  function liveParent(parentSessionId, fallback) {
+    try {
+      const agents = ctx.get('agents')
+      const agent = agents !== undefined && agents !== null && typeof agents.get === 'function' ? agents.get(parentSessionId) : undefined
+      return agent ?? fallback
+    } catch {
+      return fallback
+    }
+  }
+
+  function patchTrackedStep(entry, patch) {
+    if (entry === undefined || typeof entry.runKey !== 'string' || entry.runKey.length === 0) return false
+    try {
+      const doc = readTasks(entry.cwd, entry.owner)
+      let target
+      for (const task of doc.tasks) {
+        for (const step of Array.isArray(task.steps) ? task.steps : []) {
+          if (String(step.runKey ?? '') === entry.runKey) {
+            target = { task, step }
+            break
+          }
+        }
+        if (target !== undefined) break
+      }
+      if (target === undefined) return false
+      Object.assign(target.step, patch)
+      target.task.updatedAt = Date.now()
+      writeTasks(entry.cwd, entry.owner, doc)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async function softTimebox(entry) {
+    const parent = liveParent(entry.parentSessionId, entry.parent)
+    try {
+      const service = subagents(ctx)
+      if (parent === undefined || parent === null || typeof service.sendMessage !== 'function') {
+        throw new Error('parent is unavailable for a soft timebox reminder')
+      }
+      await service.sendMessage(
+        parent,
+        entry.childId,
+        TEXT(
+          `[TIMEBOX] 软预算 ${entry.softMinutes} 分钟已到。现在停止开新方向，不再开始新的检索、修改或测试。若已有可交付结论，直接按最终回报提交；否则只用已有证据按【检查点】格式收口并结束本轮。不要声称未验证的事已完成。`,
+        ),
+        { signal: new AbortController().signal },
+      )
+      patchTrackedStep(entry, { watchdog: 'soft-sent', watchdogAt: Date.now() })
+    } catch {
+      patchTrackedStep(entry, { watchdog: 'soft-failed', watchdogAt: Date.now() })
+    }
+  }
+
+  async function hardTimebox(entry) {
+    try {
+      const service = subagents(ctx)
+      let accepted = false
+      if (typeof service.interruptByParent === 'function') {
+        try {
+          const receipt = service.interruptByParent(entry.childId, entry.parentSessionId, 'continuable')
+          accepted = receipt !== null && typeof receipt === 'object' && receipt.accepted === true
+        } catch {
+          accepted = false
+        }
+      }
+      if (!accepted) {
+        try {
+          const parent = liveParent(entry.parentSessionId, entry.parent)
+          if (parent !== undefined && parent !== null && typeof service.interrupt === 'function') {
+            service.interrupt(entry.childId, { kind: 'ancestor', agent: parent })
+            accepted = true
+          }
+        } catch {
+          accepted = false
+        }
+      }
+      if (!accepted) throw new Error('no accepted interrupt authority')
+      patchTrackedStep(entry, { watchdog: 'hard-interrupted', watchdogAt: Date.now() })
+    } catch {
+      patchTrackedStep(entry, { watchdog: 'hard-failed', watchdogAt: Date.now() })
+    }
+  }
+
+  function trackChild(values) {
+    return watchdog.track({ ...values, onSoft: softTimebox, onHard: hardTimebox })
+  }
+
   ctx.effect(
     () =>
       ctx.tools.register({
         name: DISPATCH,
         description:
-          'Start a subagent with a fixed work order and return immediately. The platform owns the child process, its catalog row, its capacity slot, and the completion notice delivered back to this session. This tool adds the two things the bare subagent tool lacks: the child is always `standard` (full coding tools, never an inherited empty set) and the order follows a fixed template with phase rules and a fixed report shape. Use it for every handoff.',
+          'Start a subagent with a bounded work order and return immediately. The platform owns the child process, its catalog row, its capacity slot, and the completion notice delivered back to this session. This tool fixes the child to `standard`, gives the order a phase, a checkable acceptance condition, a timebox and a checkpoint contract, and the Host enforces the soft and hard deadlines. Use it for every new handoff; use `continue_task` to hand the same child its next bounded slice.',
         parameters: {
           type: 'object',
           additionalProperties: false,
@@ -708,13 +1033,14 @@ export function apply(ctx, config) {
             },
             acceptance: {
               type: 'string',
-              description: 'One to three checkable completion conditions.',
+              description:
+                'Required. One to three checkable completion conditions, including the evidence that proves them. Do not use "investigate thoroughly" or "make it work": the worker must be able to decide when the slice is done.',
             },
             mode: {
               type: 'string',
-              enum: ['implement', 'review', 'commit'],
+              enum: [...TASK_MODES],
               description:
-                'Phase of this dispatch. implement forbids git writes, review demands a constructed reproduction, commit authorizes git writes after verification. Defaults to implement.',
+                'Required phase. investigate is read-only and limited to the question; implement is one bounded code slice with no git writes; review is read-only evidence-based review; verify independently runs the stated checks without editing; commit authorizes git writes after verification.',
             },
             effort: {
               type: 'string',
@@ -736,12 +1062,26 @@ export function apply(ctx, config) {
               description:
                 'What this step does for the matter: "评审", "实现", "验证". Shown next to the step so the list reads as progress, not as a worker roster.',
             },
+            softMinutes: {
+              type: 'integer',
+              minimum: 1,
+              maximum: MINUTES_MAX,
+              description:
+                'Soft timebox in whole minutes. At this point the Host tells the child to stop expanding and close with a checkpoint. Defaults by mode: investigate 6, implement 20, review/verify 12, commit 5.',
+            },
+            hardMinutes: {
+              type: 'integer',
+              minimum: 1,
+              maximum: MINUTES_MAX,
+              description:
+                'Hard timebox in whole minutes. At this point the Host interrupts the child; an interrupted step is never a completed step. Must be greater than softMinutes. Defaults by mode: investigate 10, implement 35, review/verify 20, commit 10.',
+            },
             cwd: {
               type: 'string',
               description: 'Working directory for the child. Defaults to this session’s directory.',
             },
           },
-          required: ['request', 'effort'],
+          required: ['request', 'mode', 'acceptance', 'effort'],
         },
         output: {
           schema: {
@@ -754,18 +1094,22 @@ export function apply(ctx, config) {
               agentPreset: { type: 'string' },
               effort: { type: 'string' },
               task: { type: 'string' },
+              softMinutes: { type: 'integer' },
+              hardMinutes: { type: 'integer' },
             },
-            required: ['childId', 'displayName', 'mode', 'agentPreset'],
+            required: ['childId', 'displayName', 'mode', 'agentPreset', 'softMinutes', 'hardMinutes'],
           },
           render: (_args, value) =>
             TEXT(
-              `已启动子智能体 ${value.displayName}（${value.childId}）· 阶段 ${value.mode} · preset ${value.agentPreset} · 力度 ${value.effort}${value.task ? ` · 归入 ${value.task}` : ''} · 完成时平台会通知本会话`,
+              `已启动子智能体 ${value.displayName}（${value.childId}）· ${value.mode} · 软/硬预算 ${value.softMinutes}/${value.hardMinutes} 分钟 · preset ${value.agentPreset} · 力度 ${value.effort}${value.task ? ` · 归入 ${value.task}` : ''} · 完成后会收到检查点通知`,
             ),
         },
         async execute(args, exec) {
           const service = subagents(ctx)
           const provider = resolveProvider(service)
-          const mode = args.mode === 'review' ? 'review' : args.mode === 'commit' ? 'commit' : 'implement'
+          const mode = normalizeMode(args.mode)
+          const budget = resolveBudget(mode, args.softMinutes, args.hardMinutes)
+          requireAcceptance(args.acceptance)
           const label = args.label || args.request.replace(/\s+/g, ' ').trim().slice(0, 40)
 
           /*
@@ -829,7 +1173,7 @@ export function apply(ctx, config) {
           const activation = await service.startActivation({
             provider: provider.name,
             label,
-            prompt: TEXT(buildPrompt(args)),
+            prompt: TEXT(buildPrompt(args, budget, mode)),
             parent: exec.agent,
             /* The child outlives this call, so it must not inherit a turn-scoped signal. */
             signal: new AbortController().signal,
@@ -840,34 +1184,236 @@ export function apply(ctx, config) {
             maxDepth: service.resolveMaxDepth(),
           })
 
+          const childId = String(activation.childId)
+          const displayName = String(activation.name ?? label)
+          const startedAt = Date.now()
+          const runKey = newRunKey()
           if (taskId !== '') {
             const fresh = readTasks(cwd, owner)
             const target = findTask(fresh, taskId)
             if (target !== undefined) {
               target.steps = Array.isArray(target.steps) ? target.steps : []
               target.steps.push({
-                childId: String(activation.childId),
-                name: String(activation.name ?? label),
+                childId,
+                name: displayName,
                 role: typeof args.role === 'string' ? args.role : '',
+                mode,
+                softMinutes: budget.softMinutes,
+                hardMinutes: budget.hardMinutes,
                 state: 'running',
-                startedAt: Date.now(),
+                startedAt,
+                runKey,
+                watchdog: '',
               })
               target.updatedAt = Date.now()
               writeTasks(cwd, owner, fresh)
             }
           }
+          trackChild({
+            childId,
+            parentSessionId: exec.agent.id,
+            parent: exec.agent,
+            taskId,
+            runKey: taskId === '' ? '' : runKey,
+            owner,
+            cwd,
+            mode,
+            softMinutes: budget.softMinutes,
+            hardMinutes: budget.hardMinutes,
+            startedAt,
+          })
 
           return {
-            childId: String(activation.childId),
-            displayName: String(activation.name ?? label),
+            childId,
+            displayName,
             mode,
             agentPreset: WORKER_PRESET,
             effort: args.effort,
             task: taskId,
+            softMinutes: budget.softMinutes,
+            hardMinutes: budget.hardMinutes,
           }
         },
       }),
     'session-orchestrator: dispatch_task',
+  )
+
+  ctx.effect(
+    () =>
+      ctx.tools.register({
+        name: CONTINUE,
+        description:
+          'Hand an existing child its next bounded slice of the same matter. This wraps `send_message` with the same phase, acceptance, timebox and checkpoint contract as `dispatch_task`, records a new step, and starts a fresh Host watchdog. It refuses while the child is still running, after the matter is done, or for a child not filed under that matter. A checkpoint that asks for continuation should use this tool, not a vague "continue".',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            task: {
+              type: 'string',
+              description: 'The open matter this continuation advances (R1, R2, …).',
+            },
+            childId: {
+              type: 'string',
+              description: 'The continuable child already filed under this matter. It must not be running.',
+            },
+            request: {
+              type: 'string',
+              description: 'The one bounded slice to do next, self-contained for this turn.',
+            },
+            background: {
+              type: 'string',
+              description: 'Only the context needed for this slice; the child keeps its own earlier context.',
+            },
+            constraints: {
+              type: 'string',
+              description: 'What must not be touched, and the operations that need approval first.',
+            },
+            acceptance: {
+              type: 'string',
+              description:
+                'Required. One to three checkable conditions for this slice, including the evidence that proves them.',
+            },
+            mode: {
+              type: 'string',
+              enum: [...TASK_MODES],
+              description: 'Required phase for this slice, with the same rules as `dispatch_task`.',
+            },
+            role: {
+              type: 'string',
+              description: 'What this slice does for the matter. Defaults to the previous step role.',
+            },
+            softMinutes: {
+              type: 'integer',
+              minimum: 1,
+              maximum: MINUTES_MAX,
+              description:
+                'Soft timebox in whole minutes. Defaults by mode: investigate 6, implement 20, review/verify 12, commit 5.',
+            },
+            hardMinutes: {
+              type: 'integer',
+              minimum: 1,
+              maximum: MINUTES_MAX,
+              description:
+                'Hard timebox in whole minutes; must exceed softMinutes. Defaults by mode: investigate 10, implement 35, review/verify 20, commit 10.',
+            },
+          },
+          required: ['task', 'childId', 'request', 'mode', 'acceptance'],
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              task: { type: 'string' },
+              childId: { type: 'string' },
+              displayName: { type: 'string' },
+              mode: { type: 'string' },
+              role: { type: 'string' },
+              softMinutes: { type: 'integer' },
+              hardMinutes: { type: 'integer' },
+            },
+            required: ['task', 'childId', 'displayName', 'mode', 'role', 'softMinutes', 'hardMinutes'],
+          },
+          render: (_args, value) =>
+            TEXT(
+              `已续做 ${value.task} 的 ${value.displayName}（${value.childId}）· ${value.mode} · 软/硬预算 ${value.softMinutes}/${value.hardMinutes} 分钟 · 完成后会收到检查点通知`,
+            ),
+        },
+        async execute(args, exec) {
+          const service = subagents(ctx)
+          if (typeof service.sendMessage !== 'function') {
+            throw new Error('this composition cannot send messages to continuable children')
+          }
+          const mode = normalizeMode(args.mode)
+          const budget = resolveBudget(mode, args.softMinutes, args.hardMinutes)
+          requireAcceptance(args.acceptance)
+          const owner = ownerId(ctx, exec.agent)
+          const cwd = workspaceOf(ctx.sessions.get(exec.agent.id))
+          const doc = readTasks(cwd, owner)
+          const task = findTask(doc, args.task)
+          if (task === undefined) {
+            const open = doc.tasks.filter((entry) => displayState(entry) !== 'done').map((entry) => entry.id)
+            throw new Error(
+              `no task "${args.task}" in this session${open.length > 0 ? `; open matters: ${open.join(', ')}` : '; call open_task first'}.`,
+            )
+          }
+          if (displayState(task) === 'done') {
+            throw new Error(`task ${task.id} is already done; open a new matter instead of continuing work under it.`)
+          }
+          const childId = String(args.childId)
+          const steps = Array.isArray(task.steps) ? task.steps : []
+          const matching = steps.filter((step) => String(step.childId) === childId)
+          if (matching.length === 0) {
+            throw new Error(`child ${childId} is not filed under task ${task.id}; continue_task only resumes a worker this matter already used.`)
+          }
+          const latest = matching[matching.length - 1]
+          if (!TERMINAL_STEPS.has(String(latest.state))) {
+            throw new Error(`child ${childId} is still running; wait for its checkpoint before starting another slice.`)
+          }
+          if (watchdog.get(childId) !== undefined) {
+            throw new Error(`child ${childId} still has a live timebox; wait for that activation to end.`)
+          }
+          const role = typeof args.role === 'string' && args.role.trim().length > 0 ? args.role : String(latest.role ?? '')
+          const displayName = String(latest.name || childId)
+          const startedAt = Date.now()
+          const runKey = newRunKey()
+          steps.push({
+            childId,
+            name: displayName,
+            role,
+            mode,
+            softMinutes: budget.softMinutes,
+            hardMinutes: budget.hardMinutes,
+            state: 'running',
+            startedAt,
+            runKey,
+            watchdog: '',
+          })
+          task.updatedAt = startedAt
+          writeTasks(cwd, owner, doc)
+          const tracked = trackChild({
+            childId,
+            parentSessionId: exec.agent.id,
+            parent: exec.agent,
+            taskId: task.id,
+            runKey,
+            owner,
+            cwd,
+            mode,
+            softMinutes: budget.softMinutes,
+            hardMinutes: budget.hardMinutes,
+            startedAt,
+          })
+          try {
+            await service.sendMessage(
+              exec.agent,
+              childId,
+              TEXT(buildContinuationPrompt({ ...args, role }, budget, mode, task)),
+              { signal: new AbortController().signal },
+            )
+          } catch (error) {
+            if (tracked !== undefined) {
+              patchTrackedStep(tracked, {
+                state: 'error',
+                endedAt: Date.now(),
+                summary: `续做投递失败：${error instanceof Error ? error.message : String(error)}`,
+              })
+            }
+            watchdog.settle(childId)
+            throw new Error(`continue_task could not deliver to ${childId}: ${error instanceof Error ? error.message : String(error)}`)
+          }
+          return {
+            task: String(task.id),
+            childId,
+            displayName,
+            mode,
+            role,
+            softMinutes: budget.softMinutes,
+            hardMinutes: budget.hardMinutes,
+          }
+        },
+      }),
+    'session-orchestrator: continue_task',
   )
 
   ctx.effect(
@@ -1069,11 +1615,15 @@ export function apply(ctx, config) {
                     running: { type: 'integer' },
                     last: { type: 'string' },
                     lastState: { type: 'string' },
+                    lastMode: { type: 'string' },
+                    lastSoftMinutes: { type: 'integer' },
+                    lastHardMinutes: { type: 'integer' },
+                    lastWatchdog: { type: 'string' },
                     userSaid: { type: 'string' },
                     closedBy: { type: 'string' },
                     closedFrom: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'userSaid', 'closedBy', 'closedFrom'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'userSaid', 'closedBy', 'closedFrom'],
                 },
               },
             },
@@ -1084,7 +1634,7 @@ export function apply(ctx, config) {
             const label = {
               open: '进行中',
               interrupted: '中断（最后一步没有正常完成，事情仍未结束）',
-              'awaiting-user': '等你确认（步骤都结束了，但事情仍未结束）',
+              'awaiting-user': '等你确认（最后一步已完成，但事情仍未结束）',
               done: '已结束',
             }
             const groups = ['open', 'interrupted', 'awaiting-user', 'done']
@@ -1097,10 +1647,27 @@ export function apply(ctx, config) {
                 lines.push(`  ${task.id} ${task.title}${task.doneWhen ? ` · 完成条件：${task.doneWhen}` : ''}`)
                 if (task.steps > 0) {
                   lines.push(
-                    `     步骤 ${task.steps} 个，${task.running > 0 ? `${task.running} 个进行中` : state === 'interrupted' ? '没有正在运行的' : task.closedFrom === 'interrupted' ? '没有全部正常完成' : '全部完成'}`,
+                    `     步骤 ${task.steps} 个，${task.running > 0 ? `${task.running} 个进行中` : state === 'interrupted' ? '没有正在运行的' : task.closedFrom === 'interrupted' ? '没有全部正常完成' : '最后一步正常完成'}`,
                   )
                 }
                 if (task.last) lines.push(`     最后一步：${task.last}`)
+                if (task.lastSoftMinutes > 0) {
+                  const modeLabel = MODE_LABELS[task.lastMode] ?? task.lastMode
+                  lines.push(`     本步预算：${modeLabel ? `${modeLabel} · ` : ''}软 ${task.lastSoftMinutes} / 硬 ${task.lastHardMinutes} 分钟`)
+                }
+                if (task.lastWatchdog === 'soft-sent') {
+                  lines.push(
+                    task.running > 0
+                      ? '     ⚠ 已到软预算并提醒收口，等待当前轮结束；这一步仍未完成。'
+                      : '     ⚠ 这是软预算后的检查点，不等于这件事完成；先判断是否需要继续或收窄，不要直接当作交付。',
+                  )
+                } else if (task.lastWatchdog === 'soft-failed') {
+                  lines.push('     ⚠ 软预算提醒没有送达；硬预算仍会中断，但不要把这当作已经收口。')
+                } else if (task.lastWatchdog === 'hard-interrupted') {
+                  lines.push('     ⚠ 已到硬预算，宿主中断了这一步；结果可能不完整，禁止当作完成。')
+                } else if (task.lastWatchdog === 'hard-failed') {
+                  lines.push('     ⚠ 已到硬预算，但中断请求失败；立即确认子智能体是否仍在运行，不要等它自行结束。')
+                }
                 if (task.userSaid) lines.push(`     用户确认：「${task.userSaid}」`)
                 else if (task.closedBy === 'panel') {
                   lines.push(
@@ -1109,11 +1676,17 @@ export function apply(ctx, config) {
                       : '     用户已在任务面板点击「完成这件事」',
                   )
                 }
-                if (state === 'awaiting-user') lines.push('     ⚠ 未结束——等用户确认，不要自己标为完成')
+                if (state === 'awaiting-user') {
+                  lines.push(
+                    task.lastWatchdog === 'soft-sent'
+                      ? '     ⚠ 未结束——这一步只是检查点；先判断继续、收窄或停止，不要自己标为完成。'
+                      : '     ⚠ 未结束——等用户确认，不要自己标为完成',
+                  )
+                }
                 if (state === 'interrupted') {
                   lines.push(
                     task.lastState === 'max-tokens'
-                      ? '     ⚠ 输出被上限截断（max-tokens）：这一步没有正常结束，可能只留下一部分回答，不要当作已交付。若上面已有部分输出，用 send_message 对同一子会话说“继续”，让它接着写完；若什么都没输出，只要求它做最小的一步（一行结论或当前进度），不要再展开分析。同一子会话再断一次就拆小后重派。'
+                      ? '     ⚠ 输出被上限截断（max-tokens）：这一步没有正常结束，可能只留下一部分回答，不要当作已交付。若上面已有部分输出，用 continue_task 给同一子会话一个最小续做，让它接着写完；若什么都没输出，只要求它做最小的一步（一行结论或当前进度），不要再展开分析。没有对应事情时才用 send_message。同一子会话再断一次就拆小后重派。'
                       : `     ⚠ 最后一步以 ${task.lastState} 结束，没有正常完成。事情仍未结束：先处理中断，不要等用户确认。`,
                   )
                 }
@@ -1142,6 +1715,10 @@ export function apply(ctx, config) {
               running,
               last,
               lastState: lastStep === undefined ? '' : String(lastStep.state),
+              lastMode: lastStep === undefined ? '' : String(lastStep.mode ?? ''),
+              lastSoftMinutes: lastStep !== undefined && Number.isFinite(lastStep.softMinutes) ? lastStep.softMinutes : 0,
+              lastHardMinutes: lastStep !== undefined && Number.isFinite(lastStep.hardMinutes) ? lastStep.hardMinutes : 0,
+              lastWatchdog: lastStep === undefined ? '' : String(lastStep.watchdog ?? ''),
               userSaid: String(task.userSaid ?? ''),
               closedBy: closedByOf(task),
               closedFrom: closedFromOf(task),
@@ -1228,16 +1805,65 @@ export function apply(ctx, config) {
    * The platform tells us when a step runs and how it ended; nothing here can
    * say a matter is finished, so nothing here writes a matter's state.
    */
-  ctx.on('subagent/start', (info) => {
-    if (info === null || typeof info !== 'object' || typeof info.id !== 'string' || typeof info.parentSessionId !== 'string') return
-    recordStep(ctx, info.parentSessionId, info.id, { state: 'running', startedAt: Date.now(), endedAt: undefined })
-  })
-  ctx.on('subagent/end', (info) => {
-    if (info === null || typeof info !== 'object' || typeof info.id !== 'string' || typeof info.parentSessionId !== 'string') return
-    recordStep(ctx, info.parentSessionId, info.id, {
-      state: String(info.stopReason ?? 'completed'),
-      endedAt: Date.now(),
-      summary: summarize(info.lastAssistantMessage),
+  ctx.on('subagent/start', (info, parentArg) => {
+    if (info === null || typeof info !== 'object' || typeof info.id !== 'string') return
+    const parentSessionId = String(info.parentSessionId ?? parentArg?.id ?? '')
+    if (parentSessionId.length === 0) return
+    const childId = String(info.id)
+    const parent = liveParent(parentSessionId, parentArg)
+    const active = watchdog.get(childId)
+    if (active !== undefined) {
+      patchTrackedStep(active, { state: 'running', endedAt: undefined, summary: '', watchdog: '' })
+      return
+    }
+    const appended = appendResumeStep(ctx, parentSessionId, childId)
+    if (appended === undefined) return
+    recordStep(
+      ctx,
+      parentSessionId,
+      childId,
+      { state: 'running', startedAt: appended.startedAt, endedAt: undefined, summary: '', watchdog: '' },
+      appended.runKey,
+    )
+    trackChild({
+      childId,
+      parentSessionId,
+      parent,
+      taskId: appended.taskId,
+      runKey: appended.runKey,
+      owner: appended.owner,
+      cwd: appended.cwd,
+      mode: appended.mode,
+      softMinutes: appended.softMinutes,
+      hardMinutes: appended.hardMinutes,
+      startedAt: appended.startedAt,
     })
+  })
+  ctx.on('subagent/end', (info, parent) => {
+    if (info === null || typeof info !== 'object' || typeof info.id !== 'string') return
+    const parentSessionId = String(info.parentSessionId ?? parent?.id ?? '')
+    if (parentSessionId.length === 0) return
+    const childId = String(info.id)
+    const active = watchdog.get(childId)
+    watchdog.settle(childId)
+    if (active !== undefined) {
+      patchTrackedStep(active, {
+        state: String(info.stopReason ?? 'completed'),
+        endedAt: Date.now(),
+        summary: summarize(info.lastAssistantMessage),
+      })
+      return
+    }
+    recordStep(
+      ctx,
+      parentSessionId,
+      childId,
+      {
+        state: String(info.stopReason ?? 'completed'),
+        endedAt: Date.now(),
+        summary: summarize(info.lastAssistantMessage),
+      },
+      active?.runKey,
+    )
   })
 }

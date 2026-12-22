@@ -69,7 +69,7 @@ plugin.apply(ctx, {})
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/dsh-session-orchestrator/api')
 assert.equal(routes[0].auth, 'required')
-assert.deepEqual([...tools.keys()].sort(), ['dispatch_task', 'list_tasks', 'mark_task_done', 'open_task', 'recall_sessions', 'remember_session'])
+assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'open_task', 'recall_sessions', 'remember_session'])
 
 async function call(method, endpoint, options = {}) {
   const headers = Object.assign({ host: '127.0.0.1:54203' }, options.noHeader ? {} : { 'x-dsh-orchestrator-panel': '1' }, options.headers || {})
@@ -105,7 +105,7 @@ assert.deepEqual(initial.body.snapshot.tasks.map((task) => [task.id, task.state,
 const snapshotR1 = initial.body.snapshot.tasks[0]
 assert.equal(snapshotR1.closedFrom, '')
 assert.equal(snapshotR1.steps.length, 2)
-assert.deepEqual(Object.keys(snapshotR1.steps[0]).sort(), ['childId', 'endedAt', 'name', 'role', 'startedAt', 'state', 'summary'])
+assert.deepEqual(Object.keys(snapshotR1.steps[0]).sort(), ['childId', 'endedAt', 'hardMinutes', 'mode', 'name', 'role', 'softMinutes', 'startedAt', 'state', 'summary', 'watchdog'])
 assert.equal(snapshotR1.steps[1].summary, tasks[0].steps[1].summary)
 const unknownSession = await call('GET', `${base}/state?session=session-does-not-exist`)
 assert.equal(unknownSession.status, 200)
@@ -340,7 +340,7 @@ assert.equal(openedDuringComplete.id, 'R6')
 onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
 onDisk.tasks.find((task) => task.id === 'R6').steps = [{ childId: 'c-ready-6', name: 'agent-ready', role: '准备', state: 'completed', startedAt: now - 2000, endedAt: now - 1000, summary: '可以先确认。' }]
 writeFileSync(ledger, JSON.stringify(onDisk, null, 2))
-const dispatchDuringComplete = tools.get('dispatch_task').execute({ request: '并发派发一', effort: 'low', task: 'R6', role: '实现' }, { agent })
+const dispatchDuringComplete = tools.get('dispatch_task').execute({ request: '并发派发一', effort: 'low', task: 'R6', role: '实现', mode: 'implement', acceptance: '完成并发派发一' }, { agent })
 assert.equal(typeof resolveActivation, 'function')
 const completedDuringDispatch = await call('POST', `${base}/complete`, { body: { sessionId: owner, taskId: 'R6' } })
 assert.equal(completedDuringDispatch.status, 200)
@@ -379,7 +379,7 @@ onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
 onDisk.tasks.find((task) => task.id === 'R7').steps = [{ childId: 'c-ready-7', name: 'agent-ready', role: '准备', state: 'completed', startedAt: now - 2000, endedAt: now - 1000, summary: '可以先确认。' }]
 writeFileSync(ledger, JSON.stringify(onDisk, null, 2))
 resolveActivation = null
-const dispatchDuringUndo = tools.get('dispatch_task').execute({ request: '并发派发二', effort: 'low', task: 'R7', role: '验证' }, { agent })
+const dispatchDuringUndo = tools.get('dispatch_task').execute({ request: '并发派发二', effort: 'low', task: 'R7', role: '验证', mode: 'verify', acceptance: '完成并发派发二' }, { agent })
 assert.equal(typeof resolveActivation, 'function')
 assert.equal((await call('POST', `${base}/complete`, { body: { sessionId: owner, taskId: 'R7' } })).status, 200)
 assert.equal((await call('POST', `${base}/undo`, { body: { sessionId: owner, taskId: 'R7' } })).status, 200)
@@ -401,7 +401,7 @@ onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
 onDisk.tasks.find((task) => task.id === 'R8').steps = [{ childId: 'c-truncated-8', name: 'agent-cut-off', role: '初稿', state: 'max-tokens', startedAt: now - 4000, endedAt: now - 2000, summary: '只写了一个开头。' }]
 writeFileSync(ledger, JSON.stringify(onDisk, null, 2))
 resolveActivation = null
-const dispatchWhileEndingInterrupted = tools.get('dispatch_task').execute({ request: '收尾时启动的并发派发', effort: 'low', task: 'R8', role: '补全' }, { agent })
+const dispatchWhileEndingInterrupted = tools.get('dispatch_task').execute({ request: '收尾时启动的并发派发', effort: 'low', task: 'R8', role: '补全', mode: 'implement', acceptance: '完成收尾时启动的并发派发' }, { agent })
 assert.equal(typeof resolveActivation, 'function')
 const endedDuringActivation = await call('POST', `${base}/end-interrupted`, { body: { sessionId: owner, taskId: 'R8' } })
 assert.equal(endedDuringActivation.status, 200)
@@ -485,7 +485,7 @@ assert.equal(onDisk.tasks.find((task) => task.id === 'R9').closedAt, expiredInte
 assert.equal('userSaid' in onDisk.tasks.find((task) => task.id === 'R9'), false)
 
 resolveActivation = null
-await assert.rejects(tools.get('dispatch_task').execute({ request: '不应启动', effort: 'low', task: 'R5' }, { agent }), /already done/)
+await assert.rejects(tools.get('dispatch_task').execute({ request: '不应启动', effort: 'low', task: 'R5', mode: 'implement', acceptance: '不应启动' }, { agent }), /already done/)
 assert.equal(resolveActivation, null)
 
 rmSync(root, { recursive: true, force: true })

@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
         sectionInterrupted: '中断',
         sectionDone: '已结束',
         awaitingHint: '步骤都做完了，这件事结束了吗？',
+        checkpointHint: '最后一步按软预算收口，只是检查点；事情未必结束，需要继续请在会话里说明。',
+        hardCheckpointHint: '最后一步触发了硬预算中断，结果可能不完整；先核对证据，再决定是否继续。',
         complete: '完成这件事',
         endInterrupted: '结束这件事',
         interruptedHint: '最后一步没有正常完成，仍算未结束。',
@@ -64,7 +66,14 @@ window.__ModuleLoader__.load({
         stepUnknown: '未完成',
         noOutput: '无输出，需要重新询问',
         runningFor: '已运行 {dur}',
+        runningBudget: '已运行 {dur} · 软 {soft} / 硬 {hard} 分',
         took: '用时 {dur}',
+        tookBudget: '用时 {dur} · 软 {soft} / 硬 {hard} 分',
+        softCheckpoint: '软预算后收口',
+        softWarned: '已提醒收口',
+        softFailed: '软预算提醒未送达',
+        hardInterrupted: '预算到点中断',
+        hardFailed: '预算到点，中断失败',
         durUnderMin: '不足1分钟',
         durMin: '{n} 分钟',
         durHour: '{n} 小时',
@@ -83,6 +92,8 @@ window.__ModuleLoader__.load({
         sectionInterrupted: 'Interrupted',
         sectionDone: 'Ended',
         awaitingHint: 'All steps finished. Is this matter done?',
+        checkpointHint: 'The last step closed at its soft limit as a checkpoint, not necessarily the end. Ask in the conversation if more work is needed.',
+        hardCheckpointHint: 'The last step ended at its hard limit. Its result may be incomplete; check the evidence before continuing.',
         complete: 'Mark as done',
         endInterrupted: 'End this matter',
         interruptedHint: 'The last step did not finish normally. This matter is still unfinished.',
@@ -124,7 +135,14 @@ window.__ModuleLoader__.load({
         stepUnknown: 'Unfinished',
         noOutput: 'No output. Ask the agent again before continuing.',
         runningFor: 'Running for {dur}',
+        runningBudget: 'Running for {dur} · soft {soft} / hard {hard} min',
         took: 'Took {dur}',
+        tookBudget: 'Took {dur} · soft {soft} / hard {hard} min',
+        softCheckpoint: 'checkpoint after soft limit',
+        softWarned: 'wrap-up requested',
+        softFailed: 'soft reminder not delivered',
+        hardInterrupted: 'stopped at hard limit',
+        hardFailed: 'hard stop failed',
         durUnderMin: 'under a minute',
         durMin: '{n} min',
         durHour: '{n} hr',
@@ -193,12 +211,24 @@ window.__ModuleLoader__.load({
     }
 
     function stepTiming(step, now, t) {
+      const soft = Number(step.softMinutes)
+      const hard = Number(step.hardMinutes)
+      let text = ''
       if (step.state === 'running') {
         if (!step.startedAt) return ''
-        return t('runningFor', { dur: duration(Math.max(0, now - step.startedAt), t) })
+        const dur = duration(Math.max(0, now - step.startedAt), t)
+        text = soft > 0 && hard > 0 ? t('runningBudget', { dur, soft, hard }) : t('runningFor', { dur })
+      } else {
+        if (!step.startedAt || !step.endedAt || step.endedAt < step.startedAt) return ''
+        const dur = duration(step.endedAt - step.startedAt, t)
+        text = soft > 0 && hard > 0 ? t('tookBudget', { dur, soft, hard }) : t('took', { dur })
       }
-      if (!step.startedAt || !step.endedAt || step.endedAt < step.startedAt) return ''
-      return t('took', { dur: duration(step.endedAt - step.startedAt, t) })
+      const watchdog = String(step.watchdog || '')
+      if (watchdog === 'soft-sent') text += ' · ' + t(step.state === 'running' ? 'softWarned' : 'softCheckpoint')
+      else if (watchdog === 'soft-failed') text += ' · ' + t('softFailed')
+      else if (watchdog === 'hard-interrupted') text += ' · ' + t('hardInterrupted')
+      else if (watchdog === 'hard-failed') text += ' · ' + t('hardFailed')
+      return text
     }
 
     function plainSummary(text) {
@@ -319,14 +349,14 @@ window.__ModuleLoader__.load({
 .dso-condition{margin:4px 0 0 0;padding-left:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .dso-steps{display:flex;flex-direction:column;gap:1px;margin-top:7px;min-width:0}
 .dso-step{min-width:0}
-.dso-step-head{display:flex;align-items:center;gap:6px;width:100%;min-height:24px;margin:0;padding:2px 4px 2px 1px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left}
+.dso-step-head{display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;width:100%;min-height:24px;margin:0;padding:2px 4px 2px 1px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left}
 .dso-step-head.is-clickable{cursor:pointer}
 .dso-step-head.is-clickable:hover{background:var(--dsw-alias-bg-layer-2)}
 .dso-step-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px}
 .dso-step-role{flex:none;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;font-weight:500;white-space:nowrap}
 .dso-step-dot{flex:none;color:var(--dsw-alias-label-secondary);opacity:.7}
 .dso-step-agent{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px}
-.dso-step-status{flex:none;display:inline-flex;align-items:center;gap:4px;margin-left:auto;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dso-step-status{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:2px 4px;margin-left:auto;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;white-space:normal;font-variant-numeric:tabular-nums}
 .dso-step.is-running .dso-step-status{color:var(--dsw-alias-brand-primary)}
 .dso-step.is-interrupted .dso-step-status{color:var(--dsw-alias-state-error-primary)}
 .dso-step-time{color:var(--dsw-alias-label-secondary)}
@@ -432,6 +462,8 @@ window.__ModuleLoader__.load({
       const busy = props.pending !== null
       const closing = props.pending && (props.pending.kind === 'complete' || props.pending.kind === 'end-interrupted') && props.pending.id === task.id
       const endedAfterInterruption = done && task.closedBy === 'panel' && task.closedFrom === 'interrupted'
+      const softCheckpoint = awaiting && steps.length > 0 && steps[steps.length - 1].watchdog === 'soft-sent'
+      const hardCheckpoint = awaiting && steps.length > 0 && steps[steps.length - 1].watchdog === 'hard-interrupted'
       let provenance = ''
       if (done) {
         if (task.closedBy === 'panel') provenance = t(endedAfterInterruption ? 'closedAfterInterruption' : 'closedFromPanel')
@@ -449,7 +481,7 @@ window.__ModuleLoader__.load({
         task.doneWhen ? h('p', { className: 'dso-condition' }, t('condition', { text: task.doneWhen })) : null,
         steps.length > 0
           ? h('div', { className: 'dso-steps' }, steps.map((step, index) => {
-              const stepKey = task.id + ':' + (step.childId || String(index))
+              const stepKey = task.id + ':' + String(index) + ':' + (step.childId || '')
               const override = props.stepOverrides[stepKey]
               const open = override === undefined ? (index === lastWithSummary && steps[index].state === 'completed') : override === true
               return h(StepRow, {
@@ -471,7 +503,7 @@ window.__ModuleLoader__.load({
           : null,
         awaiting
           ? h('div', { className: 'dso-actions' },
-              h('span', { className: 'dso-await-hint' }, t('awaitingHint')),
+              h('span', { className: 'dso-await-hint' }, t(hardCheckpoint ? 'hardCheckpointHint' : softCheckpoint ? 'checkpointHint' : 'awaitingHint')),
               h('button', {
                 type: 'button',
                 className: 'dso-btn dso-btn-primary',

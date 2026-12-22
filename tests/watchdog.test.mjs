@@ -1,0 +1,295 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const plugin = await import(pathToFileURL(join(process.cwd(), 'index.js')).href)
+const root = mkdtempSync(join(tmpdir(), 'dsh-orchestrator-watchdog-'))
+const cwd = join(root, 'workspace')
+const owner = 'session-watchdog-test'
+const agent = { id: owner }
+const session = { id: owner, header: { cwd } }
+const tools = new Map()
+const cleanups = []
+const listeners = {}
+const messages = []
+const interrupts = []
+let lastActivation = null
+let activationSerial = 0
+
+const service = {
+  rootOf(value) { return value },
+  getProvider(name) { return name === 'spawn' ? { name: 'spawn' } : undefined },
+  resolveMaxDepth() { return 3 },
+  async startActivation(request) {
+    lastActivation = request
+    activationSerial += 1
+    return { childId: `child-${activationSerial}`, name: `agent-${activationSerial}` }
+  },
+  async sendMessage(sender, targetId, content) {
+    messages.push({ sender, targetId, text: content.map((block) => block.text).join('\n') })
+  },
+  interrupt(targetId, authority) {
+    interrupts.push({ targetId, kind: authority.kind, parent: authority.agent?.id })
+  },
+}
+
+const ctx = {
+  tools: {
+    register(definition) {
+      tools.set(definition.name, definition)
+      return () => tools.delete(definition.name)
+    },
+    getAll() { return [] },
+    restrict() { return () => {} },
+  },
+  get(name) {
+    if (name === 'subagents') return service
+    if (name === 'agents') return { get: (id) => (id === owner ? agent : undefined) }
+    return undefined
+  },
+  sessions: { get: (id) => (id === owner ? session : undefined) },
+  effect(fn) {
+    const cleanup = fn()
+    if (typeof cleanup === 'function') cleanups.push(cleanup)
+  },
+  on(name, handler) { listeners[name] = handler },
+  inject(_names, fn) {
+    fn({ get() { return undefined }, effect(f) { const cleanup = f(); if (typeof cleanup === 'function') cleanups.push(cleanup) } })
+  },
+}
+
+const realSetTimeout = globalThis.setTimeout
+const realClearTimeout = globalThis.clearTimeout
+let timerSerial = 0
+let timers = new Map()
+globalThis.setTimeout = (fn, delay) => {
+  timerSerial += 1
+  const id = timerSerial
+  timers.set(id, { fn, delay })
+  return id
+}
+globalThis.clearTimeout = (id) => { timers.delete(id) }
+const flush = async () => {
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+}
+const fire = async (id) => {
+  const timer = timers.get(id)
+  if (timer === undefined) throw new Error(`timer ${id} is not pending`)
+  timers.delete(id)
+  timer.fn()
+  await flush()
+}
+const pendingDelays = () => [...timers.values()].map((timer) => timer.delay).sort((a, b) => a - b)
+
+try {
+  plugin.apply(ctx, {})
+  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'open_task', 'recall_sessions', 'remember_session'])
+
+  const opened = await tools.get('open_task').execute({ title: '有界调查' }, { agent })
+  assert.equal(opened.id, 'R1')
+
+  await assert.rejects(
+    tools.get('dispatch_task').execute({ request: '缺模式', effort: 'low', acceptance: '完成' }, { agent }),
+    /mode.*must be one of/,
+  )
+  await assert.rejects(
+    tools.get('dispatch_task').execute({ request: '缺验收', effort: 'low', mode: 'implement' }, { agent }),
+    /acceptance.*required/,
+  )
+  await assert.rejects(
+    tools.get('dispatch_task').execute({ request: '预算倒置', effort: 'low', mode: 'implement', acceptance: '完成', softMinutes: 10, hardMinutes: 5 }, { agent }),
+    /softMinutes.*less than/,
+  )
+  assert.equal(lastActivation, null)
+
+  const dispatched = await tools.get('dispatch_task').execute(
+    {
+      task: 'R1',
+      role: '调查',
+      mode: 'investigate',
+      effort: 'medium',
+      request: '查清楚配置从哪里来',
+      acceptance: '指出读取配置的函数与优先级，并给出 file:line 证据',
+      constraints: '只读；不要改文件，不要启动服务',
+    },
+    { agent },
+  )
+  assert.equal(dispatched.task, 'R1')
+  assert.equal(dispatched.childId, 'child-1')
+  assert.equal(dispatched.mode, 'investigate')
+  assert.equal(dispatched.softMinutes, 6)
+  assert.equal(dispatched.hardMinutes, 10)
+  const prompt = lastActivation.prompt.map((block) => block.text).join('\n')
+  assert.match(prompt, /【验收】指出读取配置的函数与优先级/)
+  assert.match(prompt, /时间预算：软预算 6 分钟，硬预算 10 分钟/)
+  assert.match(prompt, /本轮是调查期：只读/)
+  assert.match(prompt, /【检查点】若提前收口/)
+  assert.doesNotMatch(prompt, /按任务描述完成，并给出可核对的证据/)
+
+  const initialDoc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  const initialStep = initialDoc.tasks[0].steps[0]
+  assert.equal(initialStep.state, 'running')
+  assert.equal(initialStep.mode, 'investigate')
+  assert.equal(initialStep.softMinutes, 6)
+  assert.equal(initialStep.hardMinutes, 10)
+  const initialDelays = pendingDelays()
+  assert.equal(initialDelays.length, 2)
+  assert.ok(initialDelays[0] > 350000 && initialDelays[0] <= 360000, `soft delay ${initialDelays[0]}`)
+  assert.ok(initialDelays[1] > 590000 && initialDelays[1] <= 600000, `hard delay ${initialDelays[1]}`)
+  const softTimer = [...timers.entries()].find(([, timer]) => timer.delay === initialDelays[0])[0]
+  const hardTimer = [...timers.entries()].find(([, timer]) => timer.delay === initialDelays[1])[0]
+
+  await fire(softTimer)
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].targetId, 'child-1')
+  assert.match(messages[0].text, /^\[TIMEBOX\] 软预算 6 分钟已到/)
+  assert.match(messages[0].text, /【检查点】/)
+  let doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps[0].watchdog, 'soft-sent')
+
+  await fire(hardTimer)
+  assert.deepEqual(interrupts, [{ targetId: 'child-1', kind: 'ancestor', parent: owner }])
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps[0].watchdog, 'hard-interrupted')
+  assert.equal(timers.size, 0)
+
+  listeners['subagent/end'](
+    { id: 'child-1', parentSessionId: owner, stopReason: 'aborted', lastAssistantMessage: [{ type: 'text', text: '只确认了默认值。' }] },
+  )
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  const endedStep = doc.tasks[0].steps[0]
+  assert.equal(endedStep.state, 'aborted')
+  assert.equal(endedStep.summary, '只确认了默认值。')
+  assert.equal(endedStep.watchdog, 'hard-interrupted')
+  const listed = await tools.get('list_tasks').execute({}, { agent })
+  const report = tools.get('list_tasks').output.render({}, listed)[0].text
+  assert.match(report, /本步预算：调查 · 软 6 \/ 硬 10 分钟/)
+  assert.match(report, /已到硬预算，宿主中断了这一步/)
+  assert.match(report, /未结束的事共 1 件/)
+
+  const continued = await tools.get('continue_task').execute(
+    {
+      task: 'R1',
+      childId: 'child-1',
+      role: '验证',
+      mode: 'verify',
+      request: '验证默认值来源，不再扩大检索范围',
+      acceptance: '用一条可复现命令确认默认值来源，并报告结果',
+    },
+    { agent },
+  )
+  assert.equal(continued.task, 'R1')
+  assert.equal(continued.softMinutes, 12)
+  assert.equal(continued.hardMinutes, 20)
+  assert.equal(messages.length, 2)
+  assert.match(messages[1].text, /【续做】R1 有界调查/)
+  assert.match(messages[1].text, /【本轮只做】验证默认值来源/)
+  assert.match(messages[1].text, /本轮是验证期：只验证/)
+  assert.match(messages[1].text, /这是同一子会话的续做/)
+  assert.match(messages[1].text, /时间预算：软预算 12 分钟，硬预算 20 分钟/)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps.length, 2)
+  assert.equal(doc.tasks[0].steps[1].state, 'running')
+  assert.equal(doc.tasks[0].steps[1].mode, 'verify')
+  assert.equal(doc.tasks[0].steps[1].role, '验证')
+  const continuedDelays = pendingDelays()
+  assert.equal(continuedDelays.length, 2)
+  assert.ok(continuedDelays[0] > 700000 && continuedDelays[0] <= 720000, `continued soft delay ${continuedDelays[0]}`)
+  assert.ok(continuedDelays[1] > 1180000 && continuedDelays[1] <= 1200000, `continued hard delay ${continuedDelays[1]}`)
+  listeners['subagent/start']({ id: 'child-1', parentSessionId: owner })
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps.length, 2)
+  assert.equal(doc.tasks[0].steps[1].state, 'running')
+  assert.equal(pendingDelays().length, 2)
+
+  await assert.rejects(
+    tools.get('continue_task').execute(
+      {
+        task: 'R1',
+        childId: 'child-1',
+        mode: 'implement',
+        request: '不该开始',
+        acceptance: '不该开始',
+      },
+      { agent },
+    ),
+    /still running/,
+  )
+  assert.equal(messages.length, 2)
+
+  listeners['subagent/end']({ id: 'child-1', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '验证通过。' }] })
+  assert.equal(timers.size, 0)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps[1].state, 'completed')
+  assert.equal(doc.tasks[0].steps[1].summary, '验证通过。')
+  assert.equal(doc.tasks[0].state, 'open')
+  const listedAfterContinue = await tools.get('list_tasks').execute({}, { agent })
+  assert.equal(listedAfterContinue.tasks[0].state, 'awaiting-user')
+
+  listeners['subagent/start']({ id: 'child-1', parentSessionId: owner })
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps.length, 3)
+  assert.equal(doc.tasks[0].steps[2].state, 'running')
+  assert.equal(doc.tasks[0].steps[2].mode, 'verify')
+  assert.equal(doc.tasks[0].steps[2].softMinutes, 12)
+  assert.equal(doc.tasks[0].steps[2].hardMinutes, 20)
+  assert.equal(pendingDelays().length, 2)
+  listeners['subagent/end']({ id: 'child-1', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '继续写完。' }] })
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps[2].state, 'completed')
+  assert.equal(doc.tasks[0].steps[2].summary, '继续写完。')
+  assert.equal(timers.size, 0)
+
+  service.sendMessage = async () => { throw new Error('inbox offline') }
+  await assert.rejects(
+    tools.get('continue_task').execute(
+      {
+        task: 'R1',
+        childId: 'child-1',
+        mode: 'verify',
+        request: '投递失败的验证',
+        acceptance: '不应开始',
+      },
+      { agent },
+    ),
+    /could not deliver/,
+  )
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[0].steps.length, 4)
+  assert.equal(doc.tasks[0].steps[3].state, 'error')
+  assert.match(doc.tasks[0].steps[3].summary, /续做投递失败：inbox offline/)
+  assert.equal(timers.size, 0)
+
+  const preferred = []
+  service.interruptByParent = (childId, parentSessionId, mode) => {
+    preferred.push({ childId, parentSessionId, mode })
+    return { accepted: true }
+  }
+  const opened2 = await tools.get('open_task').execute({ title: '提交路径' }, { agent })
+  const dispatched2 = await tools.get('dispatch_task').execute(
+    { task: opened2.id, mode: 'commit', effort: 'low', request: '提交改动', acceptance: '提交哈希可见' },
+    { agent },
+  )
+  assert.equal(dispatched2.childId, 'child-2')
+  const hard2 = [...timers.entries()].sort((a, b) => b[1].delay - a[1].delay)[0][0]
+  await fire(hard2)
+  assert.deepEqual(preferred, [{ childId: 'child-2', parentSessionId: owner, mode: 'continuable' }])
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks[1].steps[0].watchdog, 'hard-interrupted')
+  listeners['subagent/end']({ id: 'child-2', parentSessionId: owner, stopReason: 'aborted', lastAssistantMessage: [] })
+  assert.equal(timers.size, 0)
+
+  console.log('watchdog tests passed')
+} finally {
+  for (const cleanup of cleanups.reverse()) {
+    try { cleanup() } catch {}
+  }
+  globalThis.setTimeout = realSetTimeout
+  globalThis.clearTimeout = realClearTimeout
+  timers = new Map()
+  rmSync(root, { recursive: true, force: true })
+}
