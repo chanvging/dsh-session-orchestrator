@@ -328,6 +328,11 @@ function closedByOf(task) {
   return 'message'
 }
 
+function closedFromOf(task) {
+  if (task.state !== 'done' || closedByOf(task) !== 'panel') return ''
+  return task.closedFrom === 'interrupted' ? 'interrupted' : ''
+}
+
 function panelTask(task) {
   const steps = Array.isArray(task.steps) ? task.steps : []
   return {
@@ -339,6 +344,7 @@ function panelTask(task) {
     updatedAt: Number.isFinite(task.updatedAt) ? task.updatedAt : 0,
     closedAt: Number.isFinite(task.closedAt) ? task.closedAt : 0,
     closedBy: closedByOf(task),
+    closedFrom: closedFromOf(task),
     userSaid: String(task.userSaid ?? ''),
     steps: steps.map((step) => ({
       childId: String(step.childId ?? ''),
@@ -375,6 +381,7 @@ function completeTaskFromPanel(cwd, owner, id, now = Date.now()) {
       found: true,
       id: String(task.id),
       closedBy: closedByOf(task),
+      closedFrom: closedFromOf(task),
       closedAt: Number.isFinite(task.closedAt) ? task.closedAt : 0,
     }
   }
@@ -385,9 +392,37 @@ function completeTaskFromPanel(cwd, owner, id, now = Date.now()) {
   task.closedAt = now
   task.closedBy = 'panel'
   task.updatedAt = now
+  delete task.closedFrom
   delete task.userSaid
   writeTasks(cwd, owner, doc)
-  return { changed: true, found: true, id: String(task.id), closedBy: 'panel', closedAt: now }
+  return { changed: true, found: true, id: String(task.id), closedBy: 'panel', closedFrom: '', closedAt: now }
+}
+
+function endInterruptedTaskFromPanel(cwd, owner, id, now = Date.now()) {
+  const doc = readTasks(cwd, owner)
+  const task = findTask(doc, id)
+  if (task === undefined) return { changed: false, found: false }
+  if (task.state === 'done') {
+    return {
+      changed: false,
+      found: true,
+      id: String(task.id),
+      closedBy: closedByOf(task),
+      closedFrom: closedFromOf(task),
+      closedAt: Number.isFinite(task.closedAt) ? task.closedAt : 0,
+    }
+  }
+  if (displayState(task) !== 'interrupted') {
+    return { changed: false, found: true, id: String(task.id), conflict: displayState(task) }
+  }
+  task.state = 'done'
+  task.closedAt = now
+  task.closedBy = 'panel'
+  task.closedFrom = 'interrupted'
+  task.updatedAt = now
+  delete task.userSaid
+  writeTasks(cwd, owner, doc)
+  return { changed: true, found: true, id: String(task.id), closedBy: 'panel', closedFrom: 'interrupted', closedAt: now }
 }
 
 function undoPanelCompletion(cwd, owner, id, now = Date.now()) {
@@ -400,6 +435,7 @@ function undoPanelCompletion(cwd, owner, id, now = Date.now()) {
   task.updatedAt = now
   delete task.closedAt
   delete task.closedBy
+  delete task.closedFrom
   delete task.userSaid
   writeTasks(cwd, owner, doc)
   return 'ok'
@@ -494,7 +530,7 @@ function panelHandler(ctx) {
       sendPanelJson(res, 200, { ok: true, snapshot: panelSnapshot(ctx, sessionId) })
       return
     }
-    if (pathname === `${PANEL_ROUTE}/complete` || pathname === `${PANEL_ROUTE}/undo`) {
+    if (pathname === `${PANEL_ROUTE}/complete` || pathname === `${PANEL_ROUTE}/end-interrupted` || pathname === `${PANEL_ROUTE}/undo`) {
       if (req.method !== 'POST') {
         sendPanelJson(res, 405, { ok: false, error: { code: 'method', message: 'POST required' } })
         return
@@ -527,13 +563,27 @@ function panelHandler(ctx) {
         sendPanelJson(res, 200, { ok: true, changed: outcome.changed, undoUntil, snapshot: panelSnapshot(ctx, sessionId) })
         return
       }
+      if (pathname.endsWith('/end-interrupted')) {
+        const outcome = endInterruptedTaskFromPanel(cwd, sessionId, taskId)
+        if (!outcome.found) {
+          sendPanelJson(res, 404, { ok: false, error: { code: 'not-found', message: 'task not found' } })
+          return
+        }
+        if (outcome.conflict !== undefined) {
+          sendPanelJson(res, 409, { ok: false, error: { code: 'not-interrupted', message: 'task is not interrupted' }, snapshot: panelSnapshot(ctx, sessionId) })
+          return
+        }
+        const undoUntil = outcome.closedBy === 'panel' && Number.isFinite(outcome.closedAt) && outcome.closedAt > 0 ? outcome.closedAt + PANEL_UNDO_MS : 0
+        sendPanelJson(res, 200, { ok: true, changed: outcome.changed, undoUntil, snapshot: panelSnapshot(ctx, sessionId) })
+        return
+      }
       const outcome = undoPanelCompletion(cwd, sessionId, taskId)
       if (outcome === 'not-found') {
         sendPanelJson(res, 404, { ok: false, error: { code: 'not-found', message: 'task not found' } })
         return
       }
       if (outcome === 'not-panel' || outcome === 'expired') {
-        sendPanelJson(res, 409, { ok: false, error: { code: outcome, message: outcome === 'expired' ? 'undo window has passed' : 'task was not completed from this panel' }, snapshot: panelSnapshot(ctx, sessionId) })
+        sendPanelJson(res, 409, { ok: false, error: { code: outcome, message: outcome === 'expired' ? 'undo window has passed' : 'task was not ended from this panel' }, snapshot: panelSnapshot(ctx, sessionId) })
         return
       }
       sendPanelJson(res, 200, { ok: true, snapshot: panelSnapshot(ctx, sessionId) })
@@ -1021,8 +1071,9 @@ export function apply(ctx, config) {
                     lastState: { type: 'string' },
                     userSaid: { type: 'string' },
                     closedBy: { type: 'string' },
+                    closedFrom: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'userSaid', 'closedBy'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'userSaid', 'closedBy', 'closedFrom'],
                 },
               },
             },
@@ -1046,12 +1097,18 @@ export function apply(ctx, config) {
                 lines.push(`  ${task.id} ${task.title}${task.doneWhen ? ` · 完成条件：${task.doneWhen}` : ''}`)
                 if (task.steps > 0) {
                   lines.push(
-                    `     步骤 ${task.steps} 个，${task.running > 0 ? `${task.running} 个进行中` : state === 'interrupted' ? '没有正在运行的' : '全部完成'}`,
+                    `     步骤 ${task.steps} 个，${task.running > 0 ? `${task.running} 个进行中` : state === 'interrupted' ? '没有正在运行的' : task.closedFrom === 'interrupted' ? '没有全部正常完成' : '全部完成'}`,
                   )
                 }
                 if (task.last) lines.push(`     最后一步：${task.last}`)
                 if (task.userSaid) lines.push(`     用户确认：「${task.userSaid}」`)
-                else if (task.closedBy === 'panel') lines.push('     用户已在任务面板点击「完成这件事」')
+                else if (task.closedBy === 'panel') {
+                  lines.push(
+                    task.closedFrom === 'interrupted'
+                      ? '     用户已在任务面板点击「结束这件事」：这件事中断后，用户决定不再处理，不要重试或重新打开'
+                      : '     用户已在任务面板点击「完成这件事」',
+                  )
+                }
                 if (state === 'awaiting-user') lines.push('     ⚠ 未结束——等用户确认，不要自己标为完成')
                 if (state === 'interrupted') {
                   lines.push(
@@ -1087,6 +1144,7 @@ export function apply(ctx, config) {
               lastState: lastStep === undefined ? '' : String(lastStep.state),
               userSaid: String(task.userSaid ?? ''),
               closedBy: closedByOf(task),
+              closedFrom: closedFromOf(task),
             }
           })
           return { path: tasksFile(cwd, owner), open: tasks.filter((task) => task.state !== 'done').length, tasks }
@@ -1146,6 +1204,7 @@ export function apply(ctx, config) {
             task.closedAt = Date.now()
             task.userSaid = userSaid
             task.closedBy = 'message'
+            delete task.closedFrom
             task.updatedAt = Date.now()
             writeTasks(cwd, owner, doc)
           }

@@ -96,7 +96,7 @@ schema 层的 `required` 后来被证明不够。在改动之前启动的会话�
 | 层级 | 谁写的 | 表达什么 |
 |---|---|---|
 | 步骤（一次子智能体运行） | 平台：`subagent/start`、`subagent/end` | running、`completed` / `error` / …，以及工人交回的收尾文字 |
-| 事情（`R1`、`R2`…） | 用户：聊天里宣告后经 `mark_task_done` 转录，或在任务面板点击确认 | 已结束——没有别的途径能让它结束 |
+| 事情（`R1`、`R2`…） | 用户：聊天里宣告后经 `mark_task_done` 转录，或在任务面板点击「完成这件事」「结束这件事」 | 已结束——没有别的途径能让它结束；中断后的结束只表示用户决定不再处理，不改写步骤结果 |
 
 `open_task` 开立事情并返回编号；带 `task` 的 `dispatch_task` 把该次派发作为步骤归档到事下，`role` 写明它做什么；`list_tasks` 派生出分组：
 
@@ -116,16 +116,29 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 | 方法与路径 | 请求 | 结果 |
 |---|---|---|
 | `GET /state?session=…` | 查询当前会话；会话 id 必须能解析到已有会话及其工作区 | `{ ok: true, snapshot }`；未知、非法或路径穿越的 id 只得到空任务列表，不泄露其他目录 |
-| `POST /complete` | `{ sessionId, taskId }` | 仅把派生状态为 `awaiting-user` 的事情写为 `state: 'done'`、`closedBy: 'panel'`、`closedAt`、`updatedAt`，删除既有的 `userSaid`；成功返回 `{ ok: true, changed: true, undoUntil, snapshot }`。`undoUntil` 是本次 `closedAt + 15000`；已经 `done` 的重复提交不改写，返回 `changed: false`，面板结束时仍给出原截止时间，否则为 `0` |
-| `POST /undo` | `{ sessionId, taskId }` | 仅当事情因面板而结束且 `0 ≤ now - closedAt ≤ 15000`，恢复 `state: 'open'` 并删除 `closedBy`、`closedAt`、`userSaid`，返回 `{ ok: true, snapshot }`；过期返回 409 `expired`，来源不是 `panel` 或已经撤销返回 409 `not-panel` |
+| `POST /complete` | `{ sessionId, taskId }` | 仅把派生状态为 `awaiting-user` 的事情写为 `state: 'done'`、`closedBy: 'panel'`、`closedAt`、`updatedAt`，删除 `closedFrom` 和既有的 `userSaid`；成功返回 `{ ok: true, changed: true, undoUntil, snapshot }`。`undoUntil` 是本次 `closedAt + 15000`；已经 `done` 的重复提交不改写，返回 `changed: false`，面板结束时仍给出原截止时间，否则为 `0` |
+| `POST /end-interrupted` | `{ sessionId, taskId }` | v0.6.1：仅把派生状态为 `interrupted` 的事情写为 `state: 'done'`、`closedBy: 'panel'`、`closedFrom: 'interrupted'`、`closedAt`、`updatedAt`，删除 `userSaid`，不改任何步骤；成功返回 `{ ok: true, changed: true, undoUntil, snapshot }`，截止时间规则与幂等规则同 `/complete` |
+| `POST /undo` | `{ sessionId, taskId }` | 仅当事情因面板而结束且 `0 ≤ now - closedAt ≤ 15000`，恢复 `state: 'open'` 并删除 `closedBy`、`closedFrom`、`closedAt`、`userSaid`，返回 `{ ok: true, snapshot }`；过期返回 409 `expired`，来源不是 `panel` 或已经撤销返回 409 `not-panel` |
 
 面板 API 不是公开的模型工具：请求必须带自定义头 `x-dsh-orchestrator-panel: 1`，有 `Origin` 时必须与 `Host` 同源，并由 DSH Web 服务器原有的会话认证把关；状态响应 `no-store`。写入只发生在当前 `sessionId` 对应的台账里。模型仍只有原来的六个工具，不能调用面板端点。
 
-`complete` 对进行中、已中断、等你确认但还没有步骤的事，以及任何派生状态不是 `awaiting-user` 的开放记录，一律返回 409 `not-awaiting` 和最新快照，不写盘。这样轮询稍有延迟也不会把仍在跑的步骤标成已结束。客户端只在请求成功且服务端给出的截止时间尚未过去时显示撤销；计时用响应对应的剩余窗口，不用可能过期的渲染时间。若请求已经落盘但响应丢失或无法解析，界面提示正在核对而不是谎报失败；下一次快照若出现窗口内的面板完成，也会恢复撤销入口。撤销条在面板折叠时仍留在任务摘要上方，完成、撤销、过期或按 Esc 收起后有明确的键盘焦点去处：可撤销时到「撤销」，否则到摘要按钮。
+`/complete` 对进行中、已中断、等你确认但还没有步骤的事，以及任何派生状态不是 `awaiting-user` 的开放记录，一律返回 409 `not-awaiting` 和最新快照，不写盘。这样轮询稍有延迟也不会把仍在跑的步骤标成已结束。`/end-interrupted` 的校验与撤销语义见下一节。客户端只在请求成功且服务端给出的截止时间尚未过去时显示撤销；计时用响应对应的剩余窗口，不用可能过期的渲染时间。若请求已经落盘但响应丢失或无法解析，界面提示正在核对而不是谎报失败；下一次快照若出现窗口内的面板结束，也会恢复撤销入口，并按快照区分正常完成与中断后结束。撤销条在面板折叠时仍留在任务摘要上方，结束、撤销、过期或按 Esc 收起后有明确的键盘焦点去处：可撤销时到「撤销」，否则到摘要按钮。
 
-快照只暴露界面需要的字段：事情的 `id/title/doneWhen/state/createdAt/updatedAt/closedAt/closedBy/userSaid`，步骤的 `childId/name/role/state/startedAt/endedAt/summary`。`state` 是派生的 `awaiting-user/open/interrupted/done`；原始 `done` 才算已结束。已结束的来源有三种显示：`closedBy: 'panel'` 显示从面板结束；聊天完成且有 `userSaid` 时显示你的原话；旧记录缺少 `closedBy` 时按 `message` 处理。若模型对已经由面板结束的事情再次调用 `mark_task_done`，返回原记录且 `userSaid` 仍为空，不会把面板结束改写成聊天完成。
+快照只暴露界面需要的字段：事情的 `id/title/doneWhen/state/createdAt/updatedAt/closedAt/closedBy/closedFrom/userSaid`，步骤的 `childId/name/role/state/startedAt/endedAt/summary`。`state` 是派生的 `awaiting-user/open/interrupted/done`；原始 `done` 才算已结束。`closedFrom` 只在原始 `state: 'done'` 且 `closedBy: 'panel'`、记录值为 `'interrupted'` 时返回 `'interrupted'`，其余情况返回空串，因此聊天完成或普通面板完成不会因残留字段被误标成中断后结束。已结束的来源分别显示：普通面板完成显示「你在任务面板点击了『完成这件事』」，中断后由面板结束显示「中断后，你在任务面板点击了『结束这件事』」并用中性的叉号标记；聊天完成且有 `userSaid` 时显示你的原话；旧记录缺少 `closedBy` 时按 `message` 处理。若模型对已经由面板结束的事情再次调用 `mark_task_done`，返回原记录且 `userSaid` 仍为空，不会把面板结束改写成聊天完成，也不会改写 `closedFrom`。
 
-派发子智能体与面板并发时，`dispatch_task` 在等待启动前已结束的事情上拒绝继续派发；启动返回后先重读台账，再只追加自己的步骤。等待期间面板若已经完成这件事，结束来源和 `closedAt` 保持不动；若完成又被撤销，新步骤仍会写上，但不会让旧的结束记录复活。模型调用 `mark_task_done` 也只转录明确的聊天宣告，不覆盖面板留下的来源或时间。
+派发子智能体与面板并发时，`dispatch_task` 在等待启动前已结束的事情上拒绝继续派发；启动返回后先重读台账，再只追加自己的步骤。等待期间面板若已经结束了这件事，结束来源、`closedFrom` 和 `closedAt` 保持不动；若结束又被撤销，新步骤仍会写上，但不会让旧的结束记录复活。模型调用 `mark_task_done` 也只转录明确的聊天宣告，不覆盖面板留下的来源或时间。
+
+### 用户结束中断的事（v0.6.1）
+
+中断表示步骤没有全部正常完成，并不表示用户已经放弃。v0.6.1 之前面板只有「完成这件事」，中断的事情即使没人想再处理，也只能一直占着摘要计数；现在把“正常完成”和“用户决定收工”分开记录。中断不会自动隐藏、自动变成等你确认或自动结束；它需要用户在中断卡片上明确点「结束这件事」。
+
+界面上，**等你确认**只显示主按钮「完成这件事」，**中断**只显示次按钮「结束这件事」和说明「最后一步没有正常完成，仍算未结束。」；进行中和已结束的卡片没有操作按钮。中断卡上的按钮不是“强制完成”或“继续”：点击后请求 `/end-interrupted`，按钮禁用并显示「正在记录…」，成功后提示「已结束」并提供与正常完成相同的 15 秒撤销入口。结束的中断卡离开**中断**与摘要中的未结束计数，收进默认折叠的**已结束**组，来源行写明「中断后，你在任务面板点击了『结束这件事』」，图标用中性叉号而不是完成勾。撤销成功按恢复后的实际状态提示：原样回到中断时说「已撤销，…仍为中断」，普通等待确认仍说「仍等你确认」，若并发步骤让事情实际仍在进行则只说「仍算未结束」。
+
+台账里，这次操作只把原始记录改为 `state: 'done'`、`closedBy: 'panel'`、`closedFrom: 'interrupted'`、`closedAt` 与 `updatedAt`，并确保没有 `userSaid`。它不追加一个虚假的 `completed` 步骤，不修改任何步骤的终态、摘要或时间，也不删除历史、部分输出或子智能体会话。`list_tasks` 仍列出原步骤数与最后一步的名称、状态和摘要，步骤汇总写「没有全部正常完成」；已结束行的来源说明是用户决定不再处理，明确告诉编排器不要重试或重新打开。这是产品中唯一的“中断后结束”语义，模型看到的不是正常交付。
+
+`/end-interrupted` 与另外两个面板操作走同一套鉴权、来源检查、无缓存响应和会话隔离。它只接受当前确实派生为 `interrupted` 的开放记录：进行中（包括还有步骤在运行）、等你确认、未开始的事情都返回 409 `not-interrupted` 和最新快照，不写盘；不存在返回 404。已经 `done` 的记录不改写，返回 `changed: false` 和原有 `closedBy`、`closedFrom`、`closedAt`，只有原来确实是面板结束且截止时间未过才返回有效的 `undoUntil`。模型没有新增“结束中断”的工具，也不能调用面板端点把用户未点过的事情写成这种来源；聊天里由用户明确宣告的结束仍经 `mark_task_done` 记为 `closedBy: 'message'` 并保存引文。
+
+撤销继续用 `/undo`，按原始面板结束时间和同一个 15 秒窗口判断，不区分结束前是等待确认还是中断。成功时原始状态改回 `open` 并删除 `closedBy`、`closedFrom`、`closedAt`、`userSaid`；面板不另存结束前的步骤副本，撤销也不回放快照。因为步骤一直原样保留，派生态重新得到 `interrupted`（或原本的 `awaiting-user`），不会制造完成步骤。若这 15 秒内有并发的步骤更新被记入，撤销看到的是最新步骤：有运行中的步骤就回到进行中，不能把它谎报成原来的中断。过期撤销保持已结束和中断后结束的来源；聊天或旧式消息结束从未有面板撤销权。无论结束还是过期，原步骤与子会话都还在，区别只在事情是否仍占着未结束的位置。
 
 ### `max-tokens`：两种截断形态
 
@@ -174,5 +187,7 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 - `mark_task_done` 在真实会话中成功记录了用户宣告：4 件事标为 `done`，每件都有 `closedAt` 和用户原话 `userSaid`。
 - 截断的两种形态均有日志实证：六个子会话在思考中被截断（五个零可见输出，两次为 `low` 力度）；`5791f522` 在 turn 1 / step 119 以 47 481 字符思考加 7 950 字符可见报告结束。
 - 压缩同样作用于子智能体：子会话分别被自动压缩 1、2、6、6、9 次，之后同一会话继续跑 28、26、142、49、8 步。一次编排器报告“上下文耗尽”，追下去实际是 `max-tokens` 输出截断。
+- v0.6.1 的 Host 回归（`npm test`）覆盖：正常完成、等待确认、进行中、未开始和消息结束均不能被误记为中断后结束；带部分输出的 `max-tokens` 事情由面板结束后保留原步骤与摘要、不写引文，重复提交或换端点提交都不改写来源；撤销恢复原中断，过期则保留结束及来源；模型不能再改写；并发派发后追加的步骤不会抹掉 `closedFrom` 或旧的 `closedAt`，撤销时按最新步骤返回进行中。
+- v0.6.1 还以隔离的 React/JSDOM 渲染和模拟面板响应验证了中英文界面：只有相应卡片出现操作按钮、提交期间的禁用与忙碌提示、成功后的折叠归档与来源、撤销恢复中断的提示、过期撤销、状态已变的 409 冲突、响应丢失后经轮询恢复撤销入口，以及原有正常完成流程。这些验证没有读取或修改桌面的真实任务台账。
 
 尚未验证：事项工具加入后预设的准确工具数量；`config.efforts` 覆盖路径；把模型 `maxTokens` 提到 16 000 以上时网关是否接受。

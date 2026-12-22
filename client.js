@@ -24,11 +24,15 @@ window.__ModuleLoader__.load({
         sectionDone: '已结束',
         awaitingHint: '步骤都做完了，这件事结束了吗？',
         complete: '完成这件事',
+        endInterrupted: '结束这件事',
+        interruptedHint: '最后一步没有正常完成，仍算未结束。',
         completing: '正在记录…',
         undo: '撤销',
         undoing: '撤销中…',
         doneToast: '已结束 {id} · {title}',
         undoneToast: '已撤销，{id} 仍等你确认',
+        undoneInterruptedToast: '已撤销，{id} 仍为中断',
+        undoneOpenToast: '已撤销，{id} 仍算未结束',
         undoExpired: '撤销已过期，{id} 仍为已结束',
         completeFailed: '没能记录下来，请再试一次。',
         undoFailed: '撤销没有成功，请稍后再试。',
@@ -37,8 +41,10 @@ window.__ModuleLoader__.load({
         onlineAgain: '',
         uncertain: '提交结果暂未确认，正在核对最新状态…',
         notAwaiting: '这件事的状态刚刚变了，请以最新状态为准。',
+        notInterrupted: '这件事现在不是中断状态，请以最新状态为准。',
         untitled: '未命名事项',
         closedFromPanel: '你在任务面板点击了「完成这件事」',
+        closedAfterInterruption: '中断后，你在任务面板点击了「结束这件事」',
         closedByUser: '你确认：“{quote}”',
         closedByMessage: '已通过会话确认结束',
         doneGroupLabel: '已结束 {n} 件',
@@ -78,11 +84,15 @@ window.__ModuleLoader__.load({
         sectionDone: 'Ended',
         awaitingHint: 'All steps finished. Is this matter done?',
         complete: 'Mark as done',
+        endInterrupted: 'End this matter',
+        interruptedHint: 'The last step did not finish normally. This matter is still unfinished.',
         completing: 'Recording…',
         undo: 'Undo',
         undoing: 'Undoing…',
         doneToast: 'Ended {id} · {title}',
         undoneToast: 'Undone. {id} is waiting for you again.',
+        undoneInterruptedToast: 'Undone. {id} is interrupted again.',
+        undoneOpenToast: 'Undone. {id} is still open.',
         undoExpired: 'The undo window has passed. {id} stays ended.',
         completeFailed: 'That was not recorded. Please try again.',
         undoFailed: 'Undo did not work. Please try again shortly.',
@@ -91,8 +101,10 @@ window.__ModuleLoader__.load({
         onlineAgain: '',
         uncertain: 'The result is not confirmed yet. Checking the latest state…',
         notAwaiting: 'This matter just changed state. Check the latest status before trying again.',
+        notInterrupted: 'This matter is no longer interrupted. Check the latest status before trying again.',
         untitled: 'Untitled matter',
         closedFromPanel: 'You clicked “Mark as done” in the task panel',
+        closedAfterInterruption: 'After the interruption, you clicked “End this matter” in the task panel',
         closedByUser: 'You confirmed: “{quote}”',
         closedByMessage: 'Ended through the conversation',
         doneGroupLabel: '{n} ended',
@@ -418,10 +430,11 @@ window.__ModuleLoader__.load({
       const done = task.state === 'done'
       const interrupted = task.state === 'interrupted'
       const busy = props.pending !== null
-      const completing = props.pending && props.pending.kind === 'complete' && props.pending.id === task.id
+      const closing = props.pending && (props.pending.kind === 'complete' || props.pending.kind === 'end-interrupted') && props.pending.id === task.id
+      const endedAfterInterruption = done && task.closedBy === 'panel' && task.closedFrom === 'interrupted'
       let provenance = ''
       if (done) {
-        if (task.closedBy === 'panel') provenance = t('closedFromPanel')
+        if (task.closedBy === 'panel') provenance = t(endedAfterInterruption ? 'closedAfterInterruption' : 'closedFromPanel')
         else if (task.userSaid) provenance = t('closedByUser', { quote: task.userSaid })
         else provenance = t('closedByMessage')
       }
@@ -451,7 +464,10 @@ window.__ModuleLoader__.load({
             }))
           : h('div', { className: 'dso-empty-steps' }, t('noSteps')),
         provenance
-          ? h('div', { className: 'dso-provenance' }, h(CheckIcon, { size: 13, className: 'dso-tone-ok' }), h('span', null, provenance))
+          ? h('div', { className: 'dso-provenance' },
+              endedAfterInterruption ? h(CrossIcon, { size: 13, className: 'dso-tone-muted' }) : h(CheckIcon, { size: 13, className: 'dso-tone-ok' }),
+              h('span', null, provenance),
+            )
           : null,
         awaiting
           ? h('div', { className: 'dso-actions' },
@@ -460,10 +476,21 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'dso-btn dso-btn-primary',
                 disabled: busy,
-                'aria-busy': completing ? true : undefined,
+                'aria-busy': closing ? true : undefined,
                 onClick: () => props.onComplete(task),
-              }, completing ? h(Fragment, null, h(Spinner), t('completing')) : t('complete')),
+              }, closing ? h(Fragment, null, h(Spinner), t('completing')) : t('complete')),
             )
+          : interrupted
+            ? h('div', { className: 'dso-actions' },
+                h('span', { className: 'dso-await-hint' }, t('interruptedHint')),
+                h('button', {
+                  type: 'button',
+                  className: 'dso-btn',
+                  disabled: busy,
+                  'aria-busy': closing ? true : undefined,
+                  onClick: () => props.onEndInterrupted(task),
+                }, closing ? h(Fragment, null, h(Spinner), t('completing')) : t('endInterrupted')),
+              )
           : null,
       )
     }
@@ -669,8 +696,9 @@ window.__ModuleLoader__.load({
         if (body && body.snapshot) applySnapshot(body.snapshot)
         const ok = response !== null && response.ok && body && body.ok === true
         const tr = translator(ctx)
+        const closingKind = kind === 'complete' || kind === 'end-interrupted'
         if (ok) {
-          if (kind === 'complete') {
+          if (closingKind) {
             const undoUntil = Number.isFinite(body.undoUntil) ? body.undoUntil : 0
             const remaining = undoUntil - Date.now()
             const undoId = remaining > 0 ? task.id : null
@@ -678,7 +706,10 @@ window.__ModuleLoader__.load({
             showToast({ kind: 'done', text: tr('doneToast', { id: task.id, title: task.title }), undoId, undoUntil }, undoId ? remaining : 6000)
           } else {
             focusRequestRef.current = 'header'
-            showToast({ kind: 'info', text: tr('undoneToast', { id: task.id }) }, 5000)
+            const restored = body.snapshot && Array.isArray(body.snapshot.tasks) ? body.snapshot.tasks.find((row) => row.id === task.id) : undefined
+            const restoredState = restored ? restored.state : task.closedFrom === 'interrupted' ? 'interrupted' : 'awaiting-user'
+            const undoneKey = restoredState === 'interrupted' ? 'undoneInterruptedToast' : restoredState === 'awaiting-user' ? 'undoneToast' : 'undoneOpenToast'
+            showToast({ kind: 'info', text: tr(undoneKey, { id: task.id }) }, 5000)
           }
         } else if (response === null || body === null) {
           showToast({ kind: 'info', text: tr('uncertain') }, 6000)
@@ -687,8 +718,11 @@ window.__ModuleLoader__.load({
         } else if (kind === 'complete' && body && body.error && body.error.code === 'not-awaiting') {
           focusRequestRef.current = 'header'
           showToast({ kind: 'error', text: tr('notAwaiting') }, 6000)
+        } else if (kind === 'end-interrupted' && body && body.error && body.error.code === 'not-interrupted') {
+          focusRequestRef.current = 'header'
+          showToast({ kind: 'error', text: tr('notInterrupted') }, 6000)
         } else {
-          if (kind === 'complete') focusRequestRef.current = 'header'
+          if (closingKind) focusRequestRef.current = 'header'
           showToast({ kind: 'error', text: tr(kind === 'undo' ? 'undoFailed' : 'completeFailed') }, 6000)
         }
         if (busyRef.current === null) setPending(null)
@@ -801,6 +835,9 @@ window.__ModuleLoader__.load({
             onComplete: (target) => {
               if (pending === null) act('complete', target)
             },
+            onEndInterrupted: (target) => {
+              if (pending === null) act('end-interrupted', target)
+            },
           }))),
         )
       }
@@ -860,6 +897,7 @@ window.__ModuleLoader__.load({
                         stepOverrides,
                         onToggleStep: toggleStep,
                         onComplete: () => {},
+                        onEndInterrupted: () => {},
                       })))
                     : null,
                 )
