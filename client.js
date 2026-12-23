@@ -14,25 +14,28 @@ window.__ModuleLoader__.load({
     const STRINGS = {
       zh: {
         title: '交办事项',
-        awaiting: '待确认',
+        awaiting: '待验收',
+        needsInput: '待补充',
         running: '进行中',
         interrupted: '中断',
         ended: '已结束',
-        sectionAwaiting: '等你确认',
+        sectionAwaiting: '待验收',
+        sectionNeedsInput: '待你补充',
         sectionRunning: '进行中',
         sectionInterrupted: '中断',
         sectionDone: '已结束',
-        awaitingHint: '步骤都做完了，这件事结束了吗？',
+        awaitingHint: '最后一步已完成，事情仍未结束；确认可以结束，或继续补充。',
+        needsInputHint: '最后一步已完成，但还需要你提供：{note}。补充后会继续执行。',
         checkpointHint: '最后一步按软预算收口，只是检查点；事情未必结束，需要继续请在会话里说明。',
         hardCheckpointHint: '最后一步触发了硬预算中断，结果可能不完整；先核对证据，再决定是否继续。',
-        complete: '完成这件事',
+        complete: '验收并结束',
         endInterrupted: '结束这件事',
         interruptedHint: '最后一步没有正常完成，仍算未结束。',
         completing: '正在记录…',
         undo: '撤销',
         undoing: '撤销中…',
         doneToast: '已结束 {id} · {title}',
-        undoneToast: '已撤销，{id} 仍等你确认',
+        undoneToast: '已撤销，{id} 仍待验收',
         undoneInterruptedToast: '已撤销，{id} 仍为中断',
         undoneOpenToast: '已撤销，{id} 仍算未结束',
         undoExpired: '撤销已过期，{id} 仍为已结束',
@@ -42,10 +45,10 @@ window.__ModuleLoader__.load({
         offlineShort: '离线',
         onlineAgain: '',
         uncertain: '提交结果暂未确认，正在核对最新状态…',
-        notAwaiting: '这件事的状态刚刚变了，请以最新状态为准。',
+        notAwaiting: '这件事现在不是待验收状态，请以最新状态为准。',
         notInterrupted: '这件事现在不是中断状态，请以最新状态为准。',
         untitled: '未命名事项',
-        closedFromPanel: '你在任务面板点击了「完成这件事」',
+        closedFromPanel: '你在任务面板点击了「验收并结束」',
         closedAfterInterruption: '中断后，你在任务面板点击了「结束这件事」',
         closedByUser: '你确认：“{quote}”',
         closedByMessage: '已通过会话确认结束',
@@ -83,25 +86,28 @@ window.__ModuleLoader__.load({
       },
       en: {
         title: 'Delegated work',
-        awaiting: 'to confirm',
+        awaiting: 'to accept',
+        needsInput: 'need input',
         running: 'active',
         interrupted: 'interrupted',
         ended: 'ended',
-        sectionAwaiting: 'Waiting for you',
+        sectionAwaiting: 'Awaiting acceptance',
+        sectionNeedsInput: 'Needs your input',
         sectionRunning: 'In progress',
         sectionInterrupted: 'Interrupted',
         sectionDone: 'Ended',
-        awaitingHint: 'All steps finished. Is this matter done?',
+        awaitingHint: 'The last step finished. The matter is still open; accept and end it, or add what is missing.',
+        needsInputHint: 'The last step finished, but this matter needs your input: {note}. Work will continue after you answer.',
         checkpointHint: 'The last step closed at its soft limit as a checkpoint, not necessarily the end. Ask in the conversation if more work is needed.',
         hardCheckpointHint: 'The last step ended at its hard limit. Its result may be incomplete; check the evidence before continuing.',
-        complete: 'Mark as done',
+        complete: 'Accept and end',
         endInterrupted: 'End this matter',
         interruptedHint: 'The last step did not finish normally. This matter is still unfinished.',
         completing: 'Recording…',
         undo: 'Undo',
         undoing: 'Undoing…',
         doneToast: 'Ended {id} · {title}',
-        undoneToast: 'Undone. {id} is waiting for you again.',
+        undoneToast: 'Undone. {id} is awaiting acceptance again.',
         undoneInterruptedToast: 'Undone. {id} is interrupted again.',
         undoneOpenToast: 'Undone. {id} is still open.',
         undoExpired: 'The undo window has passed. {id} stays ended.',
@@ -111,10 +117,10 @@ window.__ModuleLoader__.load({
         offlineShort: 'Offline',
         onlineAgain: '',
         uncertain: 'The result is not confirmed yet. Checking the latest state…',
-        notAwaiting: 'This matter just changed state. Check the latest status before trying again.',
+        notAwaiting: 'This matter is not awaiting acceptance. Check the latest status before trying again.',
         notInterrupted: 'This matter is no longer interrupted. Check the latest status before trying again.',
         untitled: 'Untitled matter',
-        closedFromPanel: 'You clicked “Mark as done” in the task panel',
+        closedFromPanel: 'You clicked “Accept and end” in the task panel',
         closedAfterInterruption: 'After the interruption, you clicked “End this matter” in the task panel',
         closedByUser: 'You confirmed: “{quote}”',
         closedByMessage: 'Ended through the conversation',
@@ -324,6 +330,7 @@ window.__ModuleLoader__.load({
 .dso-stats{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px 8px;flex:1 1 auto;min-width:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
 .dso-stat{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .dso-stat.is-awaiting{color:var(--dsw-alias-label-primary);font-weight:600}
+.dso-stat.is-needs-input{color:var(--dsw-alias-brand-primary);font-weight:600}
 .dso-stat.is-running{color:var(--dsw-alias-label-primary)}
 .dso-dot{display:inline-block;width:6px;height:6px;border-radius:50%;flex:none;background:currentColor}
 .dso-sep{color:var(--dsw-alias-border-l2);user-select:none}
@@ -332,6 +339,7 @@ window.__ModuleLoader__.load({
 .dso-chevron{flex:none;color:var(--dsw-alias-label-secondary);transition:transform 160ms ease}
 .dso-chevron.is-open{transform:rotate(180deg)}
 .dso-tone-awaiting{color:var(--dsw-alias-state-warn-primary)}
+.dso-tone-input{color:var(--dsw-alias-brand-primary)}
 .dso-tone-run{color:var(--dsw-alias-brand-primary)}
 .dso-tone-error{color:var(--dsw-alias-state-error-primary)}
 .dso-tone-ok{color:var(--dsw-alias-state-success-primary)}
@@ -342,6 +350,7 @@ window.__ModuleLoader__.load({
 .dso-section-count{font-weight:500;font-variant-numeric:tabular-nums}
 .dso-task{display:flex;flex-direction:column;gap:0;min-width:0;padding:10px 12px 11px;border:1px solid var(--dsw-alias-border-l1);border-radius:11px;background:var(--dsw-alias-bg-layer-1)}
 .dso-task.is-awaiting{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 38%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 4%,var(--dsw-alias-bg-layer-1))}
+.dso-task.is-needs-input{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 34%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 4%,var(--dsw-alias-bg-layer-1))}
 .dso-task.is-interrupted{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 30%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 3.5%,var(--dsw-alias-bg-layer-1))}
 .dso-task-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .dso-id{flex:none;margin-top:1px;padding:0 5px;border-radius:5px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:18px;font-weight:600;letter-spacing:0}
@@ -456,7 +465,8 @@ window.__ModuleLoader__.load({
           break
         }
       }
-      const awaiting = task.state === 'awaiting-user'
+      const awaiting = task.state === 'awaiting-acceptance' || task.state === 'awaiting-user'
+      const needsInput = task.state === 'needs-input'
       const done = task.state === 'done'
       const interrupted = task.state === 'interrupted'
       const busy = props.pending !== null
@@ -471,7 +481,7 @@ window.__ModuleLoader__.load({
         else provenance = t('closedByMessage')
       }
       return h('article', {
-        className: 'dso-task' + (awaiting ? ' is-awaiting' : '') + (interrupted ? ' is-interrupted' : ''),
+        className: 'dso-task' + (awaiting ? ' is-awaiting' : '') + (needsInput ? ' is-needs-input' : '') + (interrupted ? ' is-interrupted' : ''),
         'aria-label': task.id + ' ' + task.title,
       },
         h('div', { className: 'dso-task-head' },
@@ -512,6 +522,10 @@ window.__ModuleLoader__.load({
                 onClick: () => props.onComplete(task),
               }, closing ? h(Fragment, null, h(Spinner), t('completing')) : t('complete')),
             )
+          : needsInput
+            ? h('div', { className: 'dso-actions' },
+                h('span', { className: 'dso-await-hint' }, t('needsInputHint', { note: task.needsInputNote || '…' })),
+              )
           : interrupted
             ? h('div', { className: 'dso-actions' },
                 h('span', { className: 'dso-await-hint' }, t('interruptedHint')),
@@ -739,8 +753,8 @@ window.__ModuleLoader__.load({
           } else {
             focusRequestRef.current = 'header'
             const restored = body.snapshot && Array.isArray(body.snapshot.tasks) ? body.snapshot.tasks.find((row) => row.id === task.id) : undefined
-            const restoredState = restored ? restored.state : task.closedFrom === 'interrupted' ? 'interrupted' : 'awaiting-user'
-            const undoneKey = restoredState === 'interrupted' ? 'undoneInterruptedToast' : restoredState === 'awaiting-user' ? 'undoneToast' : 'undoneOpenToast'
+            const restoredState = restored ? restored.state : task.closedFrom === 'interrupted' ? 'interrupted' : 'awaiting-acceptance'
+            const undoneKey = restoredState === 'interrupted' ? 'undoneInterruptedToast' : restoredState === 'awaiting-acceptance' ? 'undoneToast' : 'undoneOpenToast'
             showToast({ kind: 'info', text: tr(undoneKey, { id: task.id }) }, 5000)
           }
         } else if (response === null || body === null) {
@@ -815,29 +829,33 @@ window.__ModuleLoader__.load({
       const hasTasks = snapshotTasks.length > 0
       if (!hasTasks && !offline) return null
 
-      const groups = { 'awaiting-user': [], open: [], interrupted: [], done: [] }
+      const groups = { 'awaiting-acceptance': [], 'needs-input': [], open: [], interrupted: [], done: [] }
       for (const task of snapshotTasks) {
-        if (task.state === 'awaiting-user') groups['awaiting-user'].push(task)
+        if (task.state === 'awaiting-acceptance' || task.state === 'awaiting-user') groups['awaiting-acceptance'].push(task)
+        else if (task.state === 'needs-input') groups['needs-input'].push(task)
         else if (task.state === 'done') groups.done.push(task)
         else if (task.state === 'interrupted') groups.interrupted.push(task)
         else groups.open.push(task)
       }
-      groups['awaiting-user'].sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0))
+      groups['awaiting-acceptance'].sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0))
+      groups['needs-input'].sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0))
       groups.open.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       groups.interrupted.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       groups.done.sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0))
 
       const counts = {
-        awaiting: groups['awaiting-user'].length,
+        awaiting: groups['awaiting-acceptance'].length,
+        needsInput: groups['needs-input'].length,
         open: groups.open.length,
         interrupted: groups.interrupted.length,
         done: groups.done.length,
       }
-      const hasAttention = counts.awaiting > 0
+      const hasAttention = counts.awaiting > 0 || counts.needsInput > 0
       const hasRunning = groups.open.some((task) => (task.steps || []).some((step) => step.state === 'running'))
 
       const statNodes = []
       if (counts.awaiting > 0) statNodes.push(h('span', { key: 'await', className: 'dso-stat is-awaiting' }, h('i', { className: 'dso-dot dso-tone-awaiting', 'aria-hidden': true }), counts.awaiting + ' ' + t('awaiting')))
+      if (counts.needsInput > 0) statNodes.push(h('span', { key: 'input', className: 'dso-stat is-needs-input' }, h('i', { className: 'dso-dot dso-tone-input', 'aria-hidden': true }), counts.needsInput + ' ' + t('needsInput')))
       if (counts.open > 0) statNodes.push(h('span', { key: 'open', className: 'dso-stat is-running' }, hasRunning ? h('i', { className: 'dso-dot dso-tone-run', 'aria-hidden': true }) : null, counts.open + ' ' + t('running')))
       if (counts.interrupted > 0) statNodes.push(h('span', { key: 'interrupted', className: 'dso-stat' }, h('i', { className: 'dso-dot dso-tone-error', 'aria-hidden': true }), counts.interrupted + ' ' + t('interrupted')))
       if (hasTasks && statNodes.length === 0) statNodes.push(h('span', { key: 'done', className: 'dso-stat' }, h('i', { className: 'dso-dot dso-tone-ok', 'aria-hidden': true }), counts.done + ' ' + t('ended')))
@@ -903,7 +921,8 @@ window.__ModuleLoader__.load({
       const panel = expanded
         ? h('div', { key: 'panel', id: 'dso-task-panel', className: 'dso-panel', role: 'region', 'aria-label': t('title') },
             offline ? h('div', { className: 'dso-offline', role: 'status' }, h(WarnIcon, { size: 14 }), h('span', null, t('offline'))) : null,
-            renderGroup('awaiting-user', 'awaiting-user', 'sectionAwaiting', 'awaiting'),
+            renderGroup('awaiting-acceptance', 'awaiting-acceptance', 'sectionAwaiting', 'awaiting'),
+            renderGroup('needs-input', 'needs-input', 'sectionNeedsInput', 'input'),
             renderGroup('open', 'open', 'sectionRunning', 'run'),
             renderGroup('interrupted', 'interrupted', 'sectionInterrupted', 'error'),
             groups.done.length > 0

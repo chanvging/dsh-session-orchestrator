@@ -87,7 +87,7 @@ const pendingDelays = () => [...timers.values()].map((timer) => timer.delay).sor
 
 try {
   plugin.apply(ctx, {})
-  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'open_task', 'recall_sessions', 'remember_session'])
+  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
 
   const opened = await tools.get('open_task').execute({ title: '有界调查' }, { agent })
   assert.equal(opened.id, 'R1')
@@ -228,7 +228,20 @@ try {
   assert.equal(doc.tasks[0].steps[1].summary, '验证通过。')
   assert.equal(doc.tasks[0].state, 'open')
   const listedAfterContinue = await tools.get('list_tasks').execute({}, { agent })
-  assert.equal(listedAfterContinue.tasks[0].state, 'awaiting-user')
+  assert.equal(listedAfterContinue.tasks[0].state, 'awaiting-acceptance')
+
+  const markedInput = await tools.get('mark_task_needs_input').execute(
+    { task: 'R1', note: '需要用户确认默认值' },
+    { agent },
+  )
+  assert.equal(markedInput.id, 'R1')
+  assert.equal(markedInput.note, '需要用户确认默认值')
+  const listedNeedsInput = await tools.get('list_tasks').execute({}, { agent })
+  assert.equal(listedNeedsInput.tasks[0].state, 'needs-input')
+  assert.equal(listedNeedsInput.tasks[0].needsInputNote, '需要用户确认默认值')
+  const needsInputReport = tools.get('list_tasks').output.render({}, listedNeedsInput)[0].text
+  assert.match(needsInputReport, /待你补充/)
+  assert.match(needsInputReport, /需要用户确认默认值/)
 
   listeners['subagent/start']({ id: 'child-1', parentSessionId: owner })
   doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
@@ -237,6 +250,7 @@ try {
   assert.equal(doc.tasks[0].steps[2].mode, 'verify')
   assert.equal(doc.tasks[0].steps[2].softMinutes, 12)
   assert.equal(doc.tasks[0].steps[2].hardMinutes, 20)
+  assert.equal('needsInput' in doc.tasks[0], false)
   assert.equal(pendingDelays().length, 2)
   listeners['subagent/end']({ id: 'child-1', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '继续写完。' }] })
   doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))

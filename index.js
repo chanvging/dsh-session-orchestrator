@@ -112,6 +112,7 @@ const RECALL = 'recall_sessions'
 const OPEN_TASK = 'open_task'
 const LIST_TASKS = 'list_tasks'
 const MARK_DONE = 'mark_task_done'
+const NEEDS_INPUT = 'mark_task_needs_input'
 
 const STATE_DIR = '.dsh-orchestrator'
 const SESSIONS_FILE = 'sessions.json'
@@ -390,19 +391,31 @@ function findTask(doc, id) {
   return doc.tasks.find((task) => String(task.id).trim().toUpperCase() === wanted)
 }
 
+/** The explicit note that says this matter cannot advance without the user. */
+function needsInputOf(task) {
+  const value = task?.needsInput
+  if (value === null || typeof value !== 'object') return ''
+  return typeof value.note === 'string' ? value.note.trim() : ''
+}
+
 /**
  * What the list shows: a matter is `done` only after the user said so.
- * `awaiting-user` is derived from the latest step ending `completed`: an older
- * interrupted attempt is superseded by the retry that follows it. A latest step
- * that ended any other way (`max-tokens`, `error`, `aborted`…) makes the matter
- * `interrupted`, because the current result is not a delivery.
+ *
+ * A completed last step is either `awaiting-acceptance` (the main agent is
+ * proposing closure) or `needs-input` (it stopped because only the user can
+ * provide the next piece). The second state is an explicit marker, never guessed
+ * from the worker's free-form closing text. An older interrupted attempt is
+ * superseded by the retry that follows it; a latest step that ended any other
+ * way makes the matter `interrupted`.
  */
 function displayState(task) {
   if (task.state === 'done') return 'done'
   const steps = Array.isArray(task.steps) ? task.steps : []
   if (steps.length === 0) return 'open'
   if (steps.some((step) => !TERMINAL_STEPS.has(String(step.state)))) return 'open'
-  if (String(steps[steps.length - 1].state) === 'completed') return 'awaiting-user'
+  if (String(steps[steps.length - 1].state) === 'completed') {
+    return needsInputOf(task).length > 0 ? 'needs-input' : 'awaiting-acceptance'
+  }
   return 'interrupted'
 }
 
@@ -437,6 +450,7 @@ function recordStep(ctx, parentSessionId, childId, patch, runKey) {
       }
     }
     if (target === undefined) return false
+    if (patch.state === 'running') delete target.task.needsInput
     Object.assign(target.step, patch)
     target.task.updatedAt = Date.now()
     writeTasks(cwd, owner, doc)
@@ -469,6 +483,7 @@ function appendResumeStep(ctx, parentSessionId, childId) {
     }
     const startedAt = Date.now()
     const runKey = newRunKey()
+    delete previous.task.needsInput
     previous.task.steps.push({
       childId: String(childId),
       name: String(previous.step.name || childId),
@@ -516,6 +531,8 @@ function panelTask(task) {
     title: String(task.title ?? ''),
     doneWhen: String(task.doneWhen ?? ''),
     state: displayState(task),
+    needsInputNote: needsInputOf(task),
+    needsInputAt: task?.needsInput && Number.isFinite(task.needsInput.at) ? task.needsInput.at : 0,
     createdAt: Number.isFinite(task.createdAt) ? task.createdAt : 0,
     updatedAt: Number.isFinite(task.updatedAt) ? task.updatedAt : 0,
     closedAt: Number.isFinite(task.closedAt) ? task.closedAt : 0,
@@ -565,7 +582,7 @@ function completeTaskFromPanel(cwd, owner, id, now = Date.now()) {
       closedAt: Number.isFinite(task.closedAt) ? task.closedAt : 0,
     }
   }
-  if (displayState(task) !== 'awaiting-user') {
+  if (displayState(task) !== 'awaiting-acceptance') {
     return { changed: false, found: true, id: String(task.id), conflict: displayState(task) }
   }
   task.state = 'done'
@@ -945,6 +962,7 @@ export function apply(ctx, config) {
         if (target !== undefined) break
       }
       if (target === undefined) return false
+      if (patch.state === 'running') delete target.task.needsInput
       Object.assign(target.step, patch)
       target.task.updatedAt = Date.now()
       writeTasks(entry.cwd, entry.owner, doc)
@@ -1192,6 +1210,7 @@ export function apply(ctx, config) {
             const fresh = readTasks(cwd, owner)
             const target = findTask(fresh, taskId)
             if (target !== undefined) {
+              delete target.needsInput
               target.steps = Array.isArray(target.steps) ? target.steps : []
               target.steps.push({
                 childId,
@@ -1357,6 +1376,7 @@ export function apply(ctx, config) {
           const displayName = String(latest.name || childId)
           const startedAt = Date.now()
           const runKey = newRunKey()
+          delete task.needsInput
           steps.push({
             childId,
             name: displayName,
@@ -1592,7 +1612,7 @@ export function apply(ctx, config) {
       ctx.tools.register({
         name: LIST_TASKS,
         description:
-          'Show every matter of this session grouped by where it stands: 进行中, 等你确认 (steps ended but the user has not said the matter is finished), 已结束. Call it before answering any question about progress, and at the start of a turn that resumes earlier work — it is the record that survives context compression.',
+          'Show every matter of this session grouped by where it stands: 待验收 (the last step completed and the agent proposes closure), 待你补充 (the last step completed but the agent needs user input), 进行中, 中断, 已结束. Call it before answering any question about progress, and at the start of a turn that resumes earlier work — it is the record that survives context compression.',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
         output: {
           schema: {
@@ -1611,6 +1631,8 @@ export function apply(ctx, config) {
                     title: { type: 'string' },
                     doneWhen: { type: 'string' },
                     state: { type: 'string' },
+                    needsInputNote: { type: 'string' },
+                    needsInputAt: { type: 'integer' },
                     steps: { type: 'integer' },
                     running: { type: 'integer' },
                     last: { type: 'string' },
@@ -1623,7 +1645,7 @@ export function apply(ctx, config) {
                     closedBy: { type: 'string' },
                     closedFrom: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'steps', 'running', 'last', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'userSaid', 'closedBy', 'closedFrom'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'needsInputNote', 'needsInputAt', 'steps', 'running', 'last', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'userSaid', 'closedBy', 'closedFrom'],
                 },
               },
             },
@@ -1634,10 +1656,11 @@ export function apply(ctx, config) {
             const label = {
               open: '进行中',
               interrupted: '中断（最后一步没有正常完成，事情仍未结束）',
-              'awaiting-user': '等你确认（最后一步已完成，但事情仍未结束）',
+              'awaiting-acceptance': '待验收（最后一步已完成，但事情仍未结束）',
+              'needs-input': '待你补充（最后一步已完成，需要你提供信息后继续）',
               done: '已结束',
             }
-            const groups = ['open', 'interrupted', 'awaiting-user', 'done']
+            const groups = ['awaiting-acceptance', 'needs-input', 'open', 'interrupted', 'done']
             const lines = []
             for (const state of groups) {
               const rows = value.tasks.filter((task) => task.state === state)
@@ -1673,14 +1696,19 @@ export function apply(ctx, config) {
                   lines.push(
                     task.closedFrom === 'interrupted'
                       ? '     用户已在任务面板点击「结束这件事」：这件事中断后，用户决定不再处理，不要重试或重新打开'
-                      : '     用户已在任务面板点击「完成这件事」',
+                      : '     用户已在任务面板点击「验收并结束」',
                   )
                 }
-                if (state === 'awaiting-user') {
+                if (state === 'awaiting-acceptance') {
                   lines.push(
                     task.lastWatchdog === 'soft-sent'
                       ? '     ⚠ 未结束——这一步只是检查点；先判断继续、收窄或停止，不要自己标为完成。'
-                      : '     ⚠ 未结束——等用户确认，不要自己标为完成',
+                      : '     ⚠ 未结束——最后一步已完成，等用户验收；不要自己标为完成',
+                  )
+                }
+                if (state === 'needs-input') {
+                  lines.push(
+                    `     ⚠ 未结束——主智能体需要用户补充信息：${task.needsInputNote}。用户补充后用 continue_task 继续，不要当作待验收或自行标为完成。`,
                   )
                 }
                 if (state === 'interrupted') {
@@ -1711,6 +1739,8 @@ export function apply(ctx, config) {
               title: String(task.title ?? ''),
               doneWhen: String(task.doneWhen ?? ''),
               state: displayState(task),
+              needsInputNote: needsInputOf(task),
+              needsInputAt: task?.needsInput && Number.isFinite(task.needsInput.at) ? task.needsInput.at : 0,
               steps: steps.length,
               running,
               last,
@@ -1789,6 +1819,75 @@ export function apply(ctx, config) {
         },
       }),
     'session-orchestrator: mark_task_done',
+  )
+
+  ctx.effect(
+    () =>
+      ctx.tools.register({
+        name: NEEDS_INPUT,
+        description:
+          'Mark that the matter cannot advance without the user. Call this only after the last step ended `completed` and you need a fact, decision or permission from the user before the next slice. It moves the matter from 待验收 to 待你补充 and records exactly what you need; it never finishes the matter. If no user input is needed, leave the default 待验收 instead of calling this.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            task: { type: 'string', description: 'The matter id, e.g. R2.' },
+            note: {
+              type: 'string',
+              description: 'Exactly what the user must provide or decide before work can continue. Not a vague “please confirm”.',
+            },
+          },
+          required: ['task', 'note'],
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              note: { type: 'string' },
+              open: { type: 'integer' },
+            },
+            required: ['id', 'title', 'note', 'open'],
+          },
+          render: (_args, value) =>
+            TEXT(`${value.id} 已标记为待你补充：${value.note}。仍未结束的事 ${value.open} 件。`),
+        },
+        async execute(args, exec) {
+          const agent = exec.agent
+          const cwd = workspaceOf(ctx.sessions.get(agent.id))
+          const owner = ownerId(ctx, agent)
+          const doc = readTasks(cwd, owner)
+          const task = findTask(doc, args.task)
+          if (task === undefined) {
+            const open = doc.tasks.filter((row) => displayState(row) !== 'done').map((row) => `${row.id} ${row.title}`)
+            throw new Error(`no task "${args.task}" in this session${open.length > 0 ? `; unfinished: ${open.join('; ')}` : ''}.`)
+          }
+          if (displayState(task) === 'done') {
+            throw new Error(`task ${task.id} is already done; do not ask for more input under a finished matter.`)
+          }
+          const state = displayState(task)
+          if (state === 'interrupted') {
+            throw new Error(`task ${task.id} is interrupted: handle the failed step before asking for input.`)
+          }
+          if (state !== 'awaiting-acceptance' && state !== 'needs-input') {
+            throw new Error(`task ${task.id} is ${state}: wait until its last step ends before marking it as needing input.`)
+          }
+          const note = String(args.note ?? '').trim()
+          if (note.length < 2) throw new Error('`note` is required: state exactly what the user must provide or decide.')
+          task.needsInput = { note, at: Date.now() }
+          task.updatedAt = Date.now()
+          writeTasks(cwd, owner, doc)
+          return {
+            id: String(task.id),
+            title: String(task.title ?? ''),
+            note,
+            open: doc.tasks.filter((row) => displayState(row) !== 'done').length,
+          }
+        },
+      }),
+    'session-orchestrator: mark_task_needs_input',
   )
 
   ctx.inject(['webServer'], (webCtx) => {

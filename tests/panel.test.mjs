@@ -69,7 +69,7 @@ plugin.apply(ctx, {})
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/dsh-session-orchestrator/api')
 assert.equal(routes[0].auth, 'required')
-assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'open_task', 'recall_sessions', 'remember_session'])
+assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
 
 async function call(method, endpoint, options = {}) {
   const headers = Object.assign({ host: '127.0.0.1:54203' }, options.noHeader ? {} : { 'x-dsh-orchestrator-panel': '1' }, options.headers || {})
@@ -100,7 +100,7 @@ const initial = await call('GET', `${base}/state?session=${owner}`, { headers: {
 assert.equal(initial.status, 200)
 assert.equal(initial.body.ok, true)
 assert.deepEqual(initial.body.snapshot.tasks.map((task) => [task.id, task.state, task.closedBy]), [
-  ['R1', 'awaiting-user', ''], ['R2', 'open', ''], ['R3', 'interrupted', ''], ['R4', 'open', ''], ['R5', 'done', 'message'],
+  ['R1', 'awaiting-acceptance', ''], ['R2', 'open', ''], ['R3', 'interrupted', ''], ['R4', 'open', ''], ['R5', 'done', 'message'],
 ])
 const snapshotR1 = initial.body.snapshot.tasks[0]
 assert.equal(snapshotR1.closedFrom, '')
@@ -123,7 +123,7 @@ assert.match(tools.get('list_tasks').output.render({}, listBefore)[0].text, /用
 const refusedAwaiting = await call('POST', `${base}/end-interrupted`, { body: { sessionId: owner, taskId: 'R1' } })
 assert.equal(refusedAwaiting.status, 409)
 assert.equal(refusedAwaiting.body.error.code, 'not-interrupted')
-assert.equal(refusedAwaiting.body.snapshot.tasks.find((task) => task.id === 'R1').state, 'awaiting-user')
+assert.equal(refusedAwaiting.body.snapshot.tasks.find((task) => task.id === 'R1').state, 'awaiting-acceptance')
 assert.equal(JSON.parse(readFileSync(ledger, 'utf8')).tasks[0].state, 'open')
 
 const completed = await call('POST', `${base}/complete`, { body: { sessionId: owner, taskId: 'R1' }, headers: { origin: 'http://127.0.0.1:54203' } })
@@ -262,7 +262,7 @@ const listedAfter = await tools.get('list_tasks').execute({}, { agent })
 const row = listedAfter.tasks.find((task) => task.id === 'R1')
 assert.equal(row.closedBy, 'panel')
 assert.equal(row.userSaid, '')
-assert.match(tools.get('list_tasks').output.render({}, listedAfter)[0].text, /用户已在任务面板点击「完成这件事」/)
+assert.match(tools.get('list_tasks').output.render({}, listedAfter)[0].text, /用户已在任务面板点击「验收并结束」/)
 const relabelAttempt = await tools.get('mark_task_done').execute({ task: 'R1', userSaid: '模型代写的结束语' }, { agent })
 assert.equal(relabelAttempt.userSaid, '')
 assert.match(tools.get('mark_task_done').output.render({}, relabelAttempt)[0].text, /已由用户在任务面板确认结束，无需重复标记/)
@@ -278,7 +278,7 @@ assert.ok(repeated.body.undoUntil > Date.now())
 
 const undone = await call('POST', `${base}/undo`, { body: { sessionId: owner, taskId: 'R1' } })
 assert.equal(undone.status, 200)
-assert.equal(undone.body.snapshot.tasks.find((task) => task.id === 'R1').state, 'awaiting-user')
+assert.equal(undone.body.snapshot.tasks.find((task) => task.id === 'R1').state, 'awaiting-acceptance')
 assert.equal(undone.body.snapshot.tasks.find((task) => task.id === 'R1').closedBy, '')
 assert.equal(undone.body.snapshot.tasks.find((task) => task.id === 'R1').closedFrom, '')
 onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
@@ -483,6 +483,41 @@ assert.equal(onDisk.tasks.find((task) => task.id === 'R9').closedBy, 'panel')
 assert.equal(onDisk.tasks.find((task) => task.id === 'R9').closedFrom, 'interrupted')
 assert.equal(onDisk.tasks.find((task) => task.id === 'R9').closedAt, expiredInterruptedAt)
 assert.equal('userSaid' in onDisk.tasks.find((task) => task.id === 'R9'), false)
+
+const openedForInput = await tools.get('open_task').execute({ title: '等待用户补充信息' }, { agent })
+assert.equal(openedForInput.id, 'R10')
+onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
+onDisk.tasks.find((task) => task.id === 'R10').steps = [{
+  childId: 'c-input-10',
+  name: 'agent-input',
+  role: '确认',
+  state: 'completed',
+  startedAt: now - 2000,
+  endedAt: now - 1000,
+  summary: '需要确认使用哪个环境。',
+}]
+writeFileSync(ledger, JSON.stringify(onDisk, null, 2))
+const markedInput = await tools.get('mark_task_needs_input').execute({ task: 'R10', note: '请确认使用测试环境还是生产环境' }, { agent })
+assert.equal(markedInput.id, 'R10')
+assert.equal(markedInput.note, '请确认使用测试环境还是生产环境')
+const listedInput = await tools.get('list_tasks').execute({}, { agent })
+const inputTask = listedInput.tasks.find((task) => task.id === 'R10')
+assert.equal(inputTask.state, 'needs-input')
+assert.equal(inputTask.needsInputNote, '请确认使用测试环境还是生产环境')
+assert.match(tools.get('list_tasks').output.render({}, listedInput)[0].text, /待你补充/)
+assert.match(tools.get('list_tasks').output.render({}, listedInput)[0].text, /请确认使用测试环境还是生产环境/)
+const inputSnapshot = await call('GET', `${base}/state?session=${owner}`, { headers: { origin: 'http://127.0.0.1:54203' } })
+const inputPanelTask = inputSnapshot.body.snapshot.tasks.find((task) => task.id === 'R10')
+assert.equal(inputPanelTask.state, 'needs-input')
+assert.equal(inputPanelTask.needsInputNote, '请确认使用测试环境还是生产环境')
+const refusedInputCompletion = await call('POST', `${base}/complete`, { body: { sessionId: owner, taskId: 'R10' } })
+assert.equal(refusedInputCompletion.status, 409)
+assert.equal(refusedInputCompletion.body.error.code, 'not-awaiting')
+assert.equal(refusedInputCompletion.body.snapshot.tasks.find((task) => task.id === 'R10').state, 'needs-input')
+const updatedInput = await tools.get('mark_task_needs_input').execute({ task: 'R10', note: '请确认目标环境，并给出部署窗口' }, { agent })
+assert.equal(updatedInput.note, '请确认目标环境，并给出部署窗口')
+await assert.rejects(tools.get('mark_task_needs_input').execute({ task: 'R2', note: '现在不该标记' }, { agent }), /wait until its last step ends/)
+await assert.rejects(tools.get('mark_task_needs_input').execute({ task: 'R5', note: '已经结束' }, { agent }), /already done/)
 
 resolveActivation = null
 await assert.rejects(tools.get('dispatch_task').execute({ request: '不应启动', effort: 'low', task: 'R5', mode: 'implement', acceptance: '不应启动' }, { agent }), /already done/)
