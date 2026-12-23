@@ -111,7 +111,7 @@ schema 层的 `required` 后来被证明不够。在改动之前启动的会话�
 | 步骤（一次子智能体运行） | 平台：`subagent/start`、`subagent/end` | running、`completed` / `error` / …，以及工人交回的收尾文字 |
 | 事情（`R1`、`R2`…） | 用户：聊天里宣告后经 `mark_task_done` 转录，或在任务面板点击「验收并结束」「结束这件事」 | 已结束——没有别的途径能让它结束；中断后的结束只表示用户决定不再处理，不改写步骤结果 |
 
-`open_task` 开立事情并返回编号；编号来自台账里的 `nextId` 计数器，和标题无关。标题只写人读的内容，创建时会去掉开头的 `R33：` / `R33:` 形式前缀，读取旧记录时也按同一规则清理，避免小号编号与标题编号互相矛盾。带 `task` 的 `dispatch_task` 和 `continue_task` 把该次 activation 作为步骤归档到事下，`role` 写明它做什么；步骤另存模式、软/硬预算、内部 `runKey` 与 `watchdog`。`list_tasks` 派生出分组：
+`open_task` 开立事情并返回编号；编号来自台账里的 `nextId` 计数器，和标题无关。标题只写人读的内容；以 `R33：` / `R33:` 开头的标题会被直接拒绝，且拒绝时不消耗 `nextId`，避免模型先猜编号再让插件猜回来。读取旧记录时，显示层仍会忽略这种前缀，避免小号编号与旧标题编号互相矛盾。带 `task` 的 `dispatch_task` 和 `continue_task` 把该次 activation 作为步骤归档到事下，`role` 写明它做什么；步骤另存模式、软/硬预算、内部 `runKey` 与 `watchdog`。`list_tasks` 派生出分组：
 
 - **进行中** — 有步骤还在运行，或一步都还没开始
 - **中断** — 最后一步以 `completed` 之外的任何状态结束（`max-tokens`、`error`、`aborted`、`refusal`）。更早失败、但被后续步骤接续的事情不因旧步骤停在中断
@@ -221,7 +221,7 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 - v0.6.1 的 Host 回归（`npm test`）覆盖：正常完成、待验收、进行中、未开始和消息结束均不能被误记为中断后结束；带部分输出的 `max-tokens` 事情由面板结束后保留原步骤与摘要、不写引文，重复提交或换端点提交都不改写来源；撤销恢复原中断，过期则保留结束及来源；模型不能再改写；并发派发后追加的步骤不会抹掉 `closedFrom` 或旧的 `closedAt`，撤销时按最新步骤返回进行中。
 - v0.6.1 还以隔离的 React/JSDOM 渲染和模拟面板响应验证了中英文界面：只有相应卡片出现操作按钮、提交期间的禁用与忙碌提示、成功后的折叠归档与来源、撤销恢复中断的提示、过期撤销、状态已变的 409 冲突、响应丢失后经轮询恢复撤销入口，以及原有正常完成流程。这些验证没有读取或修改桌面的真实任务台账。
 - v0.8.0 Host 回归（`npm test`）新增：`mark_task_needs_input` 只接受最后一步 `completed` 的未结束事情，拒绝进行中、中断和已结束记录；待补充说明进入 `list_tasks` 与面板快照；`/complete` 对待补充返回 409；`subagent/start` 等新步骤入口清除标记。面板会在待补充卡片上显示缺口且不提供验收按钮。
-- v0.8.1 Host 回归（`npm test`）新增：`open_task` 去掉标题开头的 `R33：` / `R33:` 前缀并持久化清理后的标题；旧标题前缀在 `list_tasks`、继续工单和面板快照中同样隐藏，真实编号仍以 `task.id` 为准。
+- v0.8.2 Host 回归（`npm test`）新增：`open_task` 拒绝标题开头的 `R33：` / `R33:` 前缀且不消耗 `nextId`；旧标题前缀在 `list_tasks`、继续工单和面板快照中仍被隐藏，真实编号以 `task.id` 为准。
 - v0.7.0 Host 回归（`npm test`）覆盖：模式/验收必填与预算倒置拒绝；调查工单的只读规则、检查点与 6/10 预算；软预算 `[TIMEBOX]` 与 `soft-sent`；硬预算在 `interruptByParent` 可用时使用它、否则回退 live parent 的 `interrupt`，并写 `hard-interrupted`；`continue_task` 追加步骤、使用 12/20 预算并拒绝运行中；普通 `send_message` 唤醒追加并计时；较早 `aborted` 后重试 `completed` 回到待验收。测试使用注入的假 timer 和临时台账，不接触真实记录。
 - 面板的预算标签与软预算检查点提示使用隔离 React/JSDOM 渲染检查；没有点按真实桌面面板。
 

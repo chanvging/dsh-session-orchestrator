@@ -519,9 +519,16 @@ assert.equal(updatedInput.note, '请确认目标环境，并给出部署窗口')
 await assert.rejects(tools.get('mark_task_needs_input').execute({ task: 'R2', note: '现在不该标记' }, { agent }), /wait until its last step ends/)
 await assert.rejects(tools.get('mark_task_needs_input').execute({ task: 'R5', note: '已经结束' }, { agent }), /already done/)
 
-const openedWithNumberedTitle = await tools.get('open_task').execute({ title: 'R99：标题里不应该有编号' }, { agent })
-assert.equal(openedWithNumberedTitle.id, 'R11')
-assert.equal(openedWithNumberedTitle.title, '标题里不应该有编号')
+await assert.rejects(
+  tools.get('open_task').execute({ title: 'R99：标题里不应该有编号' }, { agent }),
+  /must not start with an R-number/,
+)
+onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
+assert.equal(onDisk.tasks.some((task) => task.id === 'R11'), false)
+assert.equal(onDisk.nextId, 11)
+const openedCleanTitle = await tools.get('open_task').execute({ title: '标题里不应该有编号' }, { agent })
+assert.equal(openedCleanTitle.id, 'R11')
+assert.equal(openedCleanTitle.title, '标题里不应该有编号')
 onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
 assert.equal(onDisk.tasks.find((task) => task.id === 'R11').title, '标题里不应该有编号')
 onDisk.tasks.find((task) => task.id === 'R11').title = 'R77：旧记录里的编号前缀'
