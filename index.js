@@ -391,6 +391,13 @@ function findTask(doc, id) {
   return doc.tasks.find((task) => String(task.id).trim().toUpperCase() === wanted)
 }
 
+/** The R-number belongs to the badge, not to the human-readable title. */
+function cleanTaskTitle(value) {
+  const raw = String(value ?? '').trim()
+  const stripped = raw.replace(/^R\d+\s*[:：]\s*/i, '').trim()
+  return stripped.length > 0 ? stripped : raw
+}
+
 /** The explicit note that says this matter cannot advance without the user. */
 function needsInputOf(task) {
   const value = task?.needsInput
@@ -528,7 +535,7 @@ function panelTask(task) {
   const steps = Array.isArray(task.steps) ? task.steps : []
   return {
     id: String(task.id ?? ''),
-    title: String(task.title ?? ''),
+    title: cleanTaskTitle(task.title),
     doneWhen: String(task.doneWhen ?? ''),
     state: displayState(task),
     needsInputNote: needsInputOf(task),
@@ -883,7 +890,7 @@ function checkpointShape() {
 
 function buildContinuationPrompt(args, budget, mode, task) {
   const lines = []
-  lines.push(`【续做】${task.id} ${task.title}`)
+  lines.push(`【续做】${task.id} ${cleanTaskTitle(task.title)}`)
   if (args.role) lines.push(`【角色】${args.role}`)
   lines.push(`【本轮只做】${args.request}`)
   if (args.background) lines.push(`【背景】${args.background}`)
@@ -1555,12 +1562,12 @@ export function apply(ctx, config) {
       ctx.tools.register({
         name: OPEN_TASK,
         description:
-          'Open a matter the user asked for and return its id (R1, R2, …). Call it once per thing the user wants done, before dispatching any step for it. A matter is not a subagent run: one matter can take several dispatches and stays open until the user says it is finished. If one request mixes things with different completion conditions, open one matter per thing.',
+          'Open a matter the user asked for and return its id (R1, R2, …). Call it once per thing the user wants done, before dispatching any step for it. A matter is not a subagent run: one matter can take several dispatches and stays open until the user says it is finished. If one request mixes things with different completion conditions, open one matter per thing. The title is human-readable: do not put the R-number in it, because the id is assigned by this tool and is shown separately.',
         parameters: {
           type: 'object',
           additionalProperties: false,
           properties: {
-            title: { type: 'string', description: 'One line: what the user wants done, in the user’s terms.' },
+            title: { type: 'string', description: 'One line: what the user wants done, in the user’s terms. Do not prefix it with the R-number; the tool assigns that separately.' },
             doneWhen: {
               type: 'string',
               description:
@@ -1590,10 +1597,11 @@ export function apply(ctx, config) {
           const doc = readTasks(cwd, owner)
           const id = `R${doc.nextId}`
           const now = Date.now()
+          const title = cleanTaskTitle(args.title)
           doc.nextId += 1
           doc.tasks.push({
             id,
-            title: String(args.title),
+            title,
             doneWhen: typeof args.doneWhen === 'string' ? args.doneWhen : '',
             state: 'open',
             createdAt: now,
@@ -1601,7 +1609,7 @@ export function apply(ctx, config) {
             steps: [],
           })
           writeTasks(cwd, owner, doc)
-          return { id, title: String(args.title), open: doc.tasks.filter((task) => task.state !== 'done').length, path: tasksFile(cwd, owner) }
+          return { id, title, open: doc.tasks.filter((task) => task.state !== 'done').length, path: tasksFile(cwd, owner) }
         },
       }),
     'session-orchestrator: open_task',
@@ -1736,7 +1744,7 @@ export function apply(ctx, config) {
             const last = lastStep === undefined ? '' : `${lastStep.name || lastStep.childId}${lastStep.role ? `（${lastStep.role}）` : ''} · ${lastStep.state}${lastStep.summary ? ` · ${String(lastStep.summary).replace(/\s+/g, ' ').slice(0, 200)}` : ''}`
             return {
               id: String(task.id),
-              title: String(task.title ?? ''),
+              title: cleanTaskTitle(task.title),
               doneWhen: String(task.doneWhen ?? ''),
               state: displayState(task),
               needsInputNote: needsInputOf(task),
@@ -1815,7 +1823,7 @@ export function apply(ctx, config) {
             task.updatedAt = Date.now()
             writeTasks(cwd, owner, doc)
           }
-          return { id: String(task.id), title: String(task.title ?? ''), userSaid: String(task.userSaid ?? ''), open: doc.tasks.filter((row) => row.state !== 'done').length }
+          return { id: String(task.id), title: cleanTaskTitle(task.title), userSaid: String(task.userSaid ?? ''), open: doc.tasks.filter((row) => row.state !== 'done').length }
         },
       }),
     'session-orchestrator: mark_task_done',
@@ -1881,7 +1889,7 @@ export function apply(ctx, config) {
           writeTasks(cwd, owner, doc)
           return {
             id: String(task.id),
-            title: String(task.title ?? ''),
+            title: cleanTaskTitle(task.title),
             note,
             open: doc.tasks.filter((row) => displayState(row) !== 'done').length,
           }

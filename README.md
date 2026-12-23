@@ -35,6 +35,8 @@
 | **步骤**（一次子智能体运行） | 平台，来自 `subagent/start` / `subagent/end` | running、`completed` / `error` / …，以及子智能体最后交回的文字 |
 | **事情**（`R1`、`R2`…） | **只有用户**：在聊天里宣告后由 `mark_task_done` 转录，或在任务面板选择「验收并结束」或「结束这件事」 | 已结束 |
 
+编号由 `open_task` 自动分配，是唯一的台账编号。标题只写用户要做什么，不要自己加 `R33：` 之类的前缀；面板和 `list_tasks` 以左侧编号为准。旧记录若标题里已经带了这种前缀，显示时会自动去掉，不会被当成真实编号。
+
 `list_tasks` 按状态给事情分组：
 
 - **进行中** — 有步骤在运行，或者还没开始任何步骤
@@ -173,6 +175,7 @@ dsh plugin add C:\path\to\dsh-session-orchestrator
 - 压缩同样作用于子智能体：日志里的子会话分别被自动压缩过 1、2、6、6、9 次，每次之后都在同一会话里继续执行了更多步骤。有一次编排器报告工人“上下文耗尽”，追下去实际是 `max-tokens` 输出截断。
 - v0.7.0 的 Host 回归（`npm test`）覆盖：`mode`/`acceptance` 必填与预算倒置拒绝；调查工单包含只读规则、可判定验收、检查点和软/硬预算；软预算触发 `[TIMEBOX]` 并写 `soft-sent`；硬预算在 `interruptByParent` 可用时使用它、否则回退 live parent 的 `interrupt`，并写 `hard-interrupted`；随后 `continue_task` 追加新步骤、使用新预算并发送续做工单；运行中拒绝第二片；普通 `send_message` 唤醒也会追加步骤并重新计时；较早 `aborted` 后重试 `completed` 的事情回到待验收。
 - v0.8.0 的 Host 回归（`npm test`）新增：`mark_task_needs_input` 只接受最后一步已完成的未结束事项，写入结构化补充说明；`needs-input` 不能从面板或 `/complete` 验收结束；`list_tasks` 与面板快照都带出说明；新步骤启动（含普通 `send_message` 唤醒、`continue_task`、`dispatch_task`）清除补充标记。旧的 `awaiting-user` 快照按 `awaiting-acceptance` 兼容读取。
+- v0.8.1 的 Host 回归（`npm test`）新增：`open_task` 自动去掉标题开头的 `R33：` 或 `R33:` 前缀，编号只由计数器产生；旧的标题前缀在 `list_tasks`、继续工单和面板里也按同一规则显示，不再出现小号 `R32` 与标题 `R33` 并存的误导。
 - 任务面板的预算与软预算检查点提示已用隔离的 React/JSDOM harness 渲染检查；没有点按真实桌面面板，也没有读取或修改真实任务台账。
 
 未验证：`config.efforts` 覆盖路径；插件重载后仍在运行的 Host 计时器恢复。

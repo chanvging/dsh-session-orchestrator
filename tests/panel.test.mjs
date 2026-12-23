@@ -519,6 +519,18 @@ assert.equal(updatedInput.note, '请确认目标环境，并给出部署窗口')
 await assert.rejects(tools.get('mark_task_needs_input').execute({ task: 'R2', note: '现在不该标记' }, { agent }), /wait until its last step ends/)
 await assert.rejects(tools.get('mark_task_needs_input').execute({ task: 'R5', note: '已经结束' }, { agent }), /already done/)
 
+const openedWithNumberedTitle = await tools.get('open_task').execute({ title: 'R99：标题里不应该有编号' }, { agent })
+assert.equal(openedWithNumberedTitle.id, 'R11')
+assert.equal(openedWithNumberedTitle.title, '标题里不应该有编号')
+onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
+assert.equal(onDisk.tasks.find((task) => task.id === 'R11').title, '标题里不应该有编号')
+onDisk.tasks.find((task) => task.id === 'R11').title = 'R77：旧记录里的编号前缀'
+writeFileSync(ledger, JSON.stringify(onDisk, null, 2))
+const listedCleanTitle = await tools.get('list_tasks').execute({}, { agent })
+assert.equal(listedCleanTitle.tasks.find((task) => task.id === 'R11').title, '旧记录里的编号前缀')
+const snapshotCleanTitle = await call('GET', `${base}/state?session=${owner}`, { headers: { origin: 'http://127.0.0.1:54203' } })
+assert.equal(snapshotCleanTitle.body.snapshot.tasks.find((task) => task.id === 'R11').title, '旧记录里的编号前缀')
+
 resolveActivation = null
 await assert.rejects(tools.get('dispatch_task').execute({ request: '不应启动', effort: 'low', task: 'R5', mode: 'implement', acceptance: '不应启动' }, { agent }), /already done/)
 assert.equal(resolveActivation, null)
