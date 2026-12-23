@@ -16,9 +16,10 @@ const now = Date.now()
 const tasks = [
   {
     id: 'R1', title: '修复登录超时', doneWhen: '回归通过', state: 'open', createdAt: now - 90000, updatedAt: now - 1000,
+    batches: [{ id: 'P1', count: 2, createdAt: now - 85000, failed: [] }],
     steps: [
-      { childId: 'c1', name: 'agent-7', role: '实现', state: 'completed', startedAt: now - 80000, endedAt: now - 20000, summary: '**修复完成**\n补了超时重试，复现用例已通过。' },
-      { childId: 'c2', name: 'agent-8', role: '评审', state: 'completed', startedAt: now - 19000, endedAt: now - 1000, summary: '复核通过，没有发现阻塞问题。证据：三条回归用例全部通过。' },
+      { childId: 'c1', name: 'agent-7', role: '实现', state: 'completed', batchId: 'P1', scope: 'src/auth', startedAt: now - 80000, endedAt: now - 20000, summary: '**修复完成**\n补了超时重试，复现用例已通过。' },
+      { childId: 'c2', name: 'agent-8', role: '评审', state: 'completed', batchId: 'P1', scope: 'review:auth', startedAt: now - 19000, endedAt: now - 1000, summary: '复核通过，没有发现阻塞问题。证据：三条回归用例全部通过。' },
     ],
   },
   {
@@ -104,6 +105,9 @@ assert.deepEqual(initial.body.snapshot.tasks.map((task) => [task.id, task.state,
 ])
 const snapshotR1 = initial.body.snapshot.tasks[0]
 assert.equal(snapshotR1.closedFrom, '')
+assert.equal(snapshotR1.batch.id, 'P1')
+assert.equal(snapshotR1.batch.completed, 2)
+assert.equal(snapshotR1.batch.failed, 0)
 assert.equal(snapshotR1.steps.length, 2)
 assert.deepEqual(Object.keys(snapshotR1.steps[0]).sort(), ['batchId', 'childId', 'endedAt', 'hardMinutes', 'mode', 'name', 'role', 'scope', 'softMinutes', 'startedAt', 'state', 'summary', 'watchdog'])
 assert.equal(snapshotR1.steps[1].summary, tasks[0].steps[1].summary)

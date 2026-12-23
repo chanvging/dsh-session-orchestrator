@@ -410,6 +410,82 @@ function needsInputOf(task) {
   return typeof value.note === 'string' ? value.note.trim() : ''
 }
 
+/** Derived view of one parallel batch; no second copy of member state is stored. */
+function batchSummaryOf(task, batch) {
+  const id = String(batch.id ?? '')
+  const steps = Array.isArray(task.steps) ? task.steps : []
+  const members = steps
+    .filter((step) => String(step.batchId ?? '') === id)
+    .map((step) => ({
+      childId: String(step.childId ?? ''),
+      name: String(step.name ?? ''),
+      role: String(step.role ?? ''),
+      mode: String(step.mode ?? ''),
+      scope: String(step.scope ?? ''),
+      state: String(step.state ?? ''),
+    }))
+  const failures = (Array.isArray(batch.failed) ? batch.failed : [])
+    .filter((failure) => failure !== null && typeof failure === 'object')
+    .map((failure) => ({
+      index: Number.isInteger(failure.index) ? failure.index : 0,
+      error: String(failure.error ?? '').slice(0, 500),
+    }))
+  const running = members.filter((member) => !TERMINAL_STEPS.has(member.state)).length
+  const completed = members.filter((member) => member.state === 'completed').length
+  const failedMembers = members.filter((member) => TERMINAL_STEPS.has(member.state) && member.state !== 'completed').length
+  const failed = failures.length + failedMembers
+  const count = Number.isInteger(batch.count) && batch.count > 0 ? batch.count : members.length + failures.length
+  const state = running > 0
+    ? 'running'
+    : failed > 0
+      ? completed > 0 ? 'partial' : 'failed'
+      : completed >= count ? 'completed' : 'incomplete'
+  return {
+    id,
+    count,
+    state,
+    createdAt: Number.isFinite(batch.createdAt) ? batch.createdAt : 0,
+    completed,
+    running,
+    failed,
+    members,
+    failures,
+  }
+}
+
+function latestBatchSummary(task) {
+  const batches = Array.isArray(task?.batches) ? task.batches.filter((batch) => batch !== null && typeof batch === 'object') : []
+  if (batches.length > 0) return batchSummaryOf(task, batches[batches.length - 1])
+  const steps = Array.isArray(task?.steps) ? task.steps : []
+  const legacyBatchId = steps.length > 0 ? String(steps[steps.length - 1].batchId ?? '') : ''
+  if (legacyBatchId === '') return undefined
+  return batchSummaryOf(task, {
+    id: legacyBatchId,
+    count: steps.filter((step) => String(step.batchId ?? '') === legacyBatchId).length,
+    failed: [],
+  })
+}
+
+/**
+ * A batch that is still the last activity must not hide a failed member behind
+ * a later completed member. A later serial step may be the deliberate retry or
+ * integration, so once the failed batch is no longer trailing, the usual
+ * last-step rule applies; the batch summary remains visible for audit.
+ */
+function trailingBatchFailed(task, batch) {
+  if (batch === undefined || (batch.failed === 0 && batch.state !== 'incomplete')) return false
+  const steps = Array.isArray(task.steps) ? task.steps : []
+  let lastBatchStep = -1
+  for (let index = 0; index < steps.length; index += 1) {
+    if (String(steps[index].batchId ?? '') === batch.id) lastBatchStep = index
+  }
+  if (lastBatchStep === -1) {
+    const lastStep = steps.length > 0 ? steps[steps.length - 1] : undefined
+    return lastStep === undefined || !(Number.isFinite(lastStep.startedAt) && lastStep.startedAt > batch.createdAt)
+  }
+  return lastBatchStep === steps.length - 1
+}
+
 /**
  * What the list shows: a matter is `done` only after the user said so.
  *
@@ -423,8 +499,12 @@ function needsInputOf(task) {
 function displayState(task) {
   if (task.state === 'done') return 'done'
   const steps = Array.isArray(task.steps) ? task.steps : []
-  if (steps.length === 0) return 'open'
+  const batch = latestBatchSummary(task)
+  if (steps.length === 0) {
+    return batch !== undefined && (batch.failed > 0 || batch.state === 'incomplete') ? 'interrupted' : 'open'
+  }
   if (steps.some((step) => !TERMINAL_STEPS.has(String(step.state)))) return 'open'
+  if (trailingBatchFailed(task, batch)) return 'interrupted'
   if (String(steps[steps.length - 1].state) === 'completed') {
     return needsInputOf(task).length > 0 ? 'needs-input' : 'awaiting-acceptance'
   }
@@ -538,6 +618,7 @@ function closedFromOf(task) {
 
 function panelTask(task) {
   const steps = Array.isArray(task.steps) ? task.steps : []
+  const batch = latestBatchSummary(task)
   return {
     id: String(task.id ?? ''),
     title: displayTaskTitle(task.title),
@@ -551,6 +632,14 @@ function panelTask(task) {
     closedBy: closedByOf(task),
     closedFrom: closedFromOf(task),
     userSaid: String(task.userSaid ?? ''),
+    batch: batch === undefined ? null : {
+      id: batch.id,
+      count: batch.count,
+      state: batch.state,
+      completed: batch.completed,
+      running: batch.running,
+      failed: batch.failed,
+    },
     steps: steps.map((step) => ({
       childId: String(step.childId ?? ''),
       name: String(step.name || step.childId || ''),
@@ -1111,11 +1200,16 @@ export function apply(ctx, config) {
     }
   }
 
-  function recordStartedSlices(target, started) {
-    if (started.length === 0 || target.taskId === '') return
+  function recordStartedSlices(target, started, batch) {
+    if (target.taskId === '') return
+    if (started.length === 0 && batch === undefined) return
     const fresh = readTasks(target.cwd, target.owner)
     const task = findTask(fresh, target.taskId)
     if (task === undefined) return
+    if (batch !== undefined) {
+      task.batches = Array.isArray(task.batches) ? task.batches : []
+      task.batches.push(batch)
+    }
     delete task.needsInput
     task.steps = Array.isArray(task.steps) ? task.steps : []
     for (const bound of started) {
@@ -1417,6 +1511,7 @@ export function apply(ctx, config) {
             throw new Error(`dispatch_parallel slices share the same scope "${duplicateScope}"; split the ownership instead of racing on one range.`)
           }
           const batchId = `P${newRunKey()}`
+          const batchStartedAt = Date.now()
           const settled = await Promise.all(prepared.map(async (item) => {
             try {
               const bound = await startBoundedSlice({
@@ -1438,7 +1533,12 @@ export function apply(ctx, config) {
             if (result.ok) launched.push(result.bound)
             else failed.push({ index: result.index + 1, error: result.error instanceof Error ? result.error.message : String(result.error) })
           }
-          recordStartedSlices(target, launched)
+          recordStartedSlices(target, launched, {
+            id: batchId,
+            createdAt: batchStartedAt,
+            count: prepared.length,
+            failed: failed.map((failure) => ({ index: failure.index, error: failure.error.slice(0, 500) })),
+          })
           for (const bound of launched) trackStartedSlice(exec, target, bound)
           return {
             batchId,
@@ -1851,11 +1951,44 @@ export function apply(ctx, config) {
                     lastWatchdog: { type: 'string' },
                     lastScope: { type: 'string' },
                     lastBatchId: { type: 'string' },
+                    lastBatchState: { type: 'string' },
+                    lastBatchCount: { type: 'integer' },
+                    lastBatchCompleted: { type: 'integer' },
+                    lastBatchRunning: { type: 'integer' },
+                    lastBatchFailed: { type: 'integer' },
+                    lastBatchMembers: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        additionalProperties: false,
+                        properties: {
+                          childId: { type: 'string' },
+                          name: { type: 'string' },
+                          role: { type: 'string' },
+                          mode: { type: 'string' },
+                          scope: { type: 'string' },
+                          state: { type: 'string' },
+                        },
+                        required: ['childId', 'name', 'role', 'mode', 'scope', 'state'],
+                      },
+                    },
+                    lastBatchFailures: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        additionalProperties: false,
+                        properties: {
+                          index: { type: 'integer' },
+                          error: { type: 'string' },
+                        },
+                        required: ['index', 'error'],
+                      },
+                    },
                     userSaid: { type: 'string' },
                     closedBy: { type: 'string' },
                     closedFrom: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'needsInputNote', 'needsInputAt', 'steps', 'running', 'last', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'lastScope', 'lastBatchId', 'userSaid', 'closedBy', 'closedFrom'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'needsInputNote', 'needsInputAt', 'steps', 'running', 'last', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'lastScope', 'lastBatchId', 'lastBatchState', 'lastBatchCount', 'lastBatchCompleted', 'lastBatchRunning', 'lastBatchFailed', 'lastBatchMembers', 'lastBatchFailures', 'userSaid', 'closedBy', 'closedFrom'],
                 },
               },
             },
@@ -1865,7 +1998,7 @@ export function apply(ctx, config) {
             if (value.tasks.length === 0) return TEXT('本会话还没有登记过事情。')
             const label = {
               open: '进行中',
-              interrupted: '中断（最后一步没有正常完成，事情仍未结束）',
+              interrupted: '中断（最后一步或最近并行批次没有正常完成，事情仍未结束）',
               'awaiting-acceptance': '待验收（最后一步已完成，但事情仍未结束）',
               'needs-input': '待你补充（最后一步已完成，需要你提供信息后继续）',
               done: '已结束',
@@ -1885,7 +2018,14 @@ export function apply(ctx, config) {
                 }
                 if (task.last) lines.push(`     最后一步：${task.last}`)
                 if (task.lastScope) lines.push(`     本步范围：${task.lastScope}`)
-                if (task.lastBatchId) lines.push(`     并行批次：${task.lastBatchId}`)
+                if (task.lastBatchId) {
+                  const failedMembers = task.lastBatchMembers.filter((member) => member.state !== 'completed' && TERMINAL_STEPS.has(member.state))
+                  const failedStarts = task.lastBatchFailures.map((failure) => `切片 ${failure.index}`)
+                  const failureText = failedMembers.length + failedStarts.length > 0
+                    ? ` · 失败：${[...failedMembers.map((member) => member.role || member.name || member.childId), ...failedStarts].join('、')}`
+                    : ''
+                  lines.push(`     并行批次：${task.lastBatchId} · ${task.lastBatchState} · 完成 ${task.lastBatchCompleted}/${task.lastBatchCount}${failureText}`)
+                }
                 if (task.lastSoftMinutes > 0) {
                   const modeLabel = MODE_LABELS[task.lastMode] ?? task.lastMode
                   lines.push(`     本步预算：${modeLabel ? `${modeLabel} · ` : ''}软 ${task.lastSoftMinutes} / 硬 ${task.lastHardMinutes} 分钟`)
@@ -1925,9 +2065,13 @@ export function apply(ctx, config) {
                 }
                 if (state === 'interrupted') {
                   lines.push(
-                    task.lastState === 'max-tokens'
-                      ? '     ⚠ 输出被上限截断（max-tokens）：这一步没有正常结束，可能只留下一部分回答，不要当作已交付。若上面已有部分输出，用 continue_task 给同一子会话一个最小续做，让它接着写完；若什么都没输出，只要求它做最小的一步（一行结论或当前进度），不要再展开分析。没有对应事情时才用 send_message。同一子会话再断一次就拆小后重派。'
-                      : `     ⚠ 最后一步以 ${task.lastState} 结束，没有正常完成。事情仍未结束：先处理中断，不要等用户确认。`,
+                    task.lastBatchFailed > 0
+                      ? `     ⚠ 最近并行批次 ${task.lastBatchId} 有 ${task.lastBatchFailed} 个失败成员；不要被最后一名的完成状态误导，先核对失败片并决定重试、收窄或结束。`
+                      : task.lastBatchState === 'incomplete'
+                        ? `     ⚠ 最近并行批次 ${task.lastBatchId} 成员不齐；先核对是否漏记步骤或仍有成员在跑，不要当作整批完成。`
+                        : task.lastState === 'max-tokens'
+                          ? '     ⚠ 输出被上限截断（max-tokens）：这一步没有正常结束，可能只留下一部分回答，不要当作已交付。若上面已有部分输出，用 continue_task 给同一子会话一个最小续做，让它接着写完；若什么都没输出，只要求它做最小的一步（一行结论或当前进度），不要再展开分析。没有对应事情时才用 send_message。同一子会话再断一次就拆小后重派。'
+                          : `     ⚠ 最后一步以 ${task.lastState} 结束，没有正常完成。事情仍未结束：先处理中断，不要等用户确认。`,
                   )
                 }
               }
@@ -1945,6 +2089,7 @@ export function apply(ctx, config) {
             const steps = Array.isArray(task.steps) ? task.steps : []
             const running = steps.filter((step) => !TERMINAL_STEPS.has(String(step.state))).length
             const lastStep = steps.length > 0 ? steps[steps.length - 1] : undefined
+            const latestBatch = latestBatchSummary(task)
             const last = lastStep === undefined ? '' : `${lastStep.name || lastStep.childId}${lastStep.role ? `（${lastStep.role}）` : ''} · ${lastStep.state}${lastStep.summary ? ` · ${String(lastStep.summary).replace(/\s+/g, ' ').slice(0, 200)}` : ''}`
             return {
               id: String(task.id),
@@ -1962,7 +2107,14 @@ export function apply(ctx, config) {
               lastHardMinutes: lastStep !== undefined && Number.isFinite(lastStep.hardMinutes) ? lastStep.hardMinutes : 0,
               lastWatchdog: lastStep === undefined ? '' : String(lastStep.watchdog ?? ''),
               lastScope: lastStep === undefined ? '' : String(lastStep.scope ?? ''),
-              lastBatchId: lastStep === undefined ? '' : String(lastStep.batchId ?? ''),
+              lastBatchId: latestBatch?.id ?? (lastStep === undefined ? '' : String(lastStep.batchId ?? '')),
+              lastBatchState: latestBatch?.state ?? '',
+              lastBatchCount: latestBatch?.count ?? 0,
+              lastBatchCompleted: latestBatch?.completed ?? 0,
+              lastBatchRunning: latestBatch?.running ?? 0,
+              lastBatchFailed: latestBatch?.failed ?? 0,
+              lastBatchMembers: latestBatch?.members ?? [],
+              lastBatchFailures: latestBatch?.failures ?? [],
               userSaid: String(task.userSaid ?? ''),
               closedBy: closedByOf(task),
               closedFrom: closedFromOf(task),

@@ -17,6 +17,8 @@ window.__ModuleLoader__.load({
         awaiting: '待验收',
         needsInput: '待补充',
         parallel: '并行',
+        batchFailed: '并行批次失败：{failed}/{count}',
+        batchIncomplete: '并行批次未完整：{completed}/{count}',
         running: '进行中',
         interrupted: '中断',
         ended: '已结束',
@@ -31,7 +33,7 @@ window.__ModuleLoader__.load({
         hardCheckpointHint: '最后一步触发了硬预算中断，结果可能不完整；先核对证据，再决定是否继续。',
         complete: '验收并结束',
         endInterrupted: '结束这件事',
-        interruptedHint: '最后一步没有正常完成，仍算未结束。',
+        interruptedHint: '最后一步或最近并行批次没有正常完成，仍算未结束。',
         completing: '正在记录…',
         undo: '撤销',
         undoing: '撤销中…',
@@ -90,6 +92,8 @@ window.__ModuleLoader__.load({
         awaiting: 'to accept',
         needsInput: 'need input',
         parallel: 'parallel',
+        batchFailed: 'Parallel batch failed: {failed}/{count}',
+        batchIncomplete: 'Parallel batch incomplete: {completed}/{count}',
         running: 'active',
         interrupted: 'interrupted',
         ended: 'ended',
@@ -104,7 +108,7 @@ window.__ModuleLoader__.load({
         hardCheckpointHint: 'The last step ended at its hard limit. Its result may be incomplete; check the evidence before continuing.',
         complete: 'Accept and end',
         endInterrupted: 'End this matter',
-        interruptedHint: 'The last step did not finish normally. This matter is still unfinished.',
+        interruptedHint: 'The last step or the latest parallel batch did not finish normally. This matter is still unfinished.',
         completing: 'Recording…',
         undo: 'Undo',
         undoing: 'Undoing…',
@@ -368,6 +372,7 @@ window.__ModuleLoader__.load({
 .dso-step-dot{flex:none;color:var(--dsw-alias-label-secondary);opacity:.7}
 .dso-step-agent{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px}
 .dso-step-batch{flex:none;padding:0 5px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 35%,var(--dsw-alias-border-l1));border-radius:5px;color:var(--dsw-alias-brand-primary);font-size:11px;line-height:17px;white-space:nowrap}
+.dso-batch-failure{margin-top:6px;padding:5px 8px;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}
 .dso-step-status{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:2px 4px;margin-left:auto;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;white-space:normal;font-variant-numeric:tabular-nums}
 .dso-step.is-running .dso-step-status{color:var(--dsw-alias-brand-primary)}
 .dso-step.is-interrupted .dso-step-status{color:var(--dsw-alias-state-error-primary)}
@@ -511,6 +516,13 @@ window.__ModuleLoader__.load({
               })
             }))
           : h('div', { className: 'dso-empty-steps' }, t('noSteps')),
+        task.batch && (task.batch.failed > 0 || task.batch.state === 'incomplete')
+          ? h('div', { className: 'dso-batch-failure' }, t(task.batch.failed > 0 ? 'batchFailed' : 'batchIncomplete', {
+              failed: task.batch.failed,
+              completed: task.batch.completed,
+              count: task.batch.count,
+            }))
+          : null,
         provenance
           ? h('div', { className: 'dso-provenance' },
               endedAfterInterruption ? h(CrossIcon, { size: 13, className: 'dso-tone-muted' }) : h(CheckIcon, { size: 13, className: 'dso-tone-ok' }),

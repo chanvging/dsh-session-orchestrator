@@ -17,15 +17,15 @@ const messages = []
 const interrupts = []
 let lastActivation = null
 let activationSerial = 0
-let failNextActivation = false
+let failActivations = 0
 
 const service = {
   rootOf(value) { return value },
   getProvider(name) { return name === 'spawn' ? { name: 'spawn' } : undefined },
   resolveMaxDepth() { return 3 },
   async startActivation(request) {
-    if (failNextActivation) {
-      failNextActivation = false
+    if (failActivations > 0) {
+      failActivations -= 1
       throw new Error('capacity full')
     }
     lastActivation = request
@@ -370,6 +370,10 @@ try {
   doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
   const batchTask = doc.tasks.find((task) => task.id === opened3.id)
   assert.equal(batchTask.steps.length, 2)
+  assert.equal(batchTask.batches.length, 1)
+  assert.equal(batchTask.batches[0].id, batch.batchId)
+  assert.equal(batchTask.batches[0].count, 2)
+  assert.deepEqual(batchTask.batches[0].failed, [])
   assert.equal(batchTask.steps[0].batchId, batch.batchId)
   assert.equal(batchTask.steps[1].batchId, batch.batchId)
   assert.equal(batchTask.steps[1].scope, 'docs/auth.md')
@@ -379,9 +383,14 @@ try {
   doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
   assert.equal(doc.tasks.find((task) => task.id === opened3.id).steps.every((step) => step.state === 'completed'), true)
   const batchDone = await tools.get('list_tasks').execute({}, { agent })
-  assert.equal(batchDone.tasks.find((task) => task.id === opened3.id).state, 'awaiting-acceptance')
+  const batchDoneTask = batchDone.tasks.find((task) => task.id === opened3.id)
+  assert.equal(batchDoneTask.state, 'awaiting-acceptance')
+  assert.equal(batchDoneTask.lastBatchState, 'completed')
+  assert.equal(batchDoneTask.lastBatchCompleted, 2)
+  assert.equal(batchDoneTask.lastBatchFailed, 0)
+  assert.equal(batchDoneTask.lastBatchMembers.length, 2)
 
-  failNextActivation = true
+  failActivations = 1
   const partial = await tools.get('dispatch_parallel').execute(
     {
       task: opened3.id,
@@ -399,6 +408,65 @@ try {
   assert.equal(timers.size, 2)
   listeners['subagent/end']({ id: 'child-5', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '成功的一半。' }] })
   assert.equal(timers.size, 0)
+  const partialDone = await tools.get('list_tasks').execute({}, { agent })
+  const partialTask = partialDone.tasks.find((task) => task.id === opened3.id)
+  assert.equal(partialTask.state, 'interrupted')
+  assert.equal(partialTask.lastBatchState, 'partial')
+  assert.equal(partialTask.lastBatchFailed, 1)
+  assert.equal(partialTask.lastBatchCompleted, 1)
+
+  const opened4 = await tools.get('open_task').execute({ title: '批内失败不应被掩盖' }, { agent })
+  const masked = await tools.get('dispatch_parallel').execute(
+    {
+      task: opened4.id,
+      slices: [
+        { request: '先失败', mode: 'implement', effort: 'low', acceptance: '失败可见', role: '失败片', scope: 'src/fail-member/**' },
+        { request: '后完成', mode: 'implement', effort: 'low', acceptance: '完成可见', role: '完成片', scope: 'src/complete-member/**' },
+      ],
+    },
+    { agent },
+  )
+  assert.equal(masked.launched[0].childId, 'child-6')
+  assert.equal(masked.launched[1].childId, 'child-7')
+  listeners['subagent/end']({ id: 'child-6', parentSessionId: owner, stopReason: 'error', lastAssistantMessage: [{ type: 'text', text: '这一片失败了。' }] })
+  listeners['subagent/end']({ id: 'child-7', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '这一片完成了。' }] })
+  assert.equal(timers.size, 0)
+  const maskedDone = await tools.get('list_tasks').execute({}, { agent })
+  const maskedTask = maskedDone.tasks.find((task) => task.id === opened4.id)
+  assert.equal(maskedTask.state, 'interrupted')
+  assert.equal(maskedTask.lastBatchState, 'partial')
+  assert.equal(maskedTask.lastBatchCompleted, 1)
+  assert.equal(maskedTask.lastBatchFailed, 1)
+  assert.match(tools.get('list_tasks').output.render({}, maskedDone)[0].text, /并行批次.*partial.*失败/)
+
+  const opened5 = await tools.get('open_task').execute({ title: '全部启动失败' }, { agent })
+  const seed = await tools.get('dispatch_task').execute(
+    { task: opened5.id, mode: 'implement', effort: 'low', request: '先完成一片', acceptance: '完成可见', scope: 'src/seed/**' },
+    { agent },
+  )
+  assert.equal(seed.childId, 'child-8')
+  listeners['subagent/end']({ id: 'child-8', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '地基完成。' }] })
+  assert.equal(timers.size, 0)
+  failActivations = 2
+  const allFailed = await tools.get('dispatch_parallel').execute(
+    {
+      task: opened5.id,
+      slices: [
+        { request: '失败一', mode: 'implement', effort: 'low', acceptance: '不应启动', scope: 'src/none-a/**' },
+        { request: '失败二', mode: 'implement', effort: 'low', acceptance: '不应启动', scope: 'src/none-b/**' },
+      ],
+    },
+    { agent },
+  )
+  assert.equal(allFailed.launched.length, 0)
+  assert.equal(allFailed.failed.length, 2)
+  const allFailedDone = await tools.get('list_tasks').execute({}, { agent })
+  const allFailedTask = allFailedDone.tasks.find((task) => task.id === opened5.id)
+  assert.equal(allFailedTask.state, 'interrupted')
+  assert.equal(allFailedTask.lastBatchState, 'failed')
+  assert.equal(allFailedTask.lastBatchFailed, 2)
+  assert.equal(allFailedTask.lastBatchMembers.length, 0)
+  assert.match(tools.get('list_tasks').output.render({}, allFailedDone)[0].text, /并行批次.*failed.*失败/)
 
   console.log('watchdog tests passed')
 } finally {

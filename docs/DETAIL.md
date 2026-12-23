@@ -115,14 +115,14 @@ schema 层的 `required` 后来被证明不够。在改动之前启动的会话�
 `open_task` 开立事情并返回编号；编号来自台账里的 `nextId` 计数器，和标题无关。标题只写人读的内容；以 `R33：` / `R33:` 开头的标题会被直接拒绝，且拒绝时不消耗 `nextId`，避免模型先猜编号再让插件猜回来。读取旧记录时，显示层仍会忽略这种前缀，避免小号编号与旧标题编号互相矛盾。带 `task` 的 `dispatch_task`、`dispatch_parallel` 和 `continue_task` 把该次 activation 作为步骤归档到事下，`role` 写明它做什么；步骤另存模式、软/硬预算、内部 `runKey`、`watchdog`，并行批次还存 `batchId` 与 `scope`。`list_tasks` 派生出分组：
 
 - **进行中** — 有步骤还在运行，或一步都还没开始
-- **中断** — 最后一步以 `completed` 之外的任何状态结束（`max-tokens`、`error`、`aborted`、`refusal`）。更早失败、但被后续步骤接续的事情不因旧步骤停在中断
-- **待验收** — 所有步骤都已结束，且最后一步是 `completed`，主智能体认为这一片可以交付，而用户还没说这件事结束。这个状态是派生的，永不存储，因为“步骤都做完”不是“事情做完”；软预算后的检查点也落在这里
+- **中断** — 最后一步以 `completed` 之外的任何状态结束（`max-tokens`、`error`、`aborted`、`refusal`），或者**最近一个并行批次仍是最后活动且批内有成员失败**。更早失败、但被后续步骤接续的串行事情不因旧步骤停在中断
+- **待验收** — 所有步骤都已结束，最后一步是 `completed`，且最近并行批次没有未接续的失败，主智能体认为这一片可以交付，而用户还没说这件事结束。这个状态是派生的，永不存储，因为“步骤都做完”不是“事情做完”；软预算后的检查点也落在这里
 - **待你补充** — 最后一步同样 `completed`，但主智能体显式调用 `mark_task_needs_input`，记录它需要用户提供的事实、决定或权限。它与待验收共用“最后一步完成”，区别是下一步被用户阻塞；旧客户端不会猜出这个状态，必须由主智能体主动标记
 - **已结束** — 只在用户说了之后才成立
 
-并行批次的多个步骤同时处于 `running` 时，`displayState` 的“任一步骤未结束就是进行中”规则让事情保持**进行中**；只有所有步骤都进入终态，才按数组最后一步决定**待验收**或**中断**。批次成员不是原子事务：启动成功的步骤照常计时和归档，启动失败的切片只出现在工具返回的 `failed` 列表里，不会被伪造成步骤。Host 的一次性写入避免同批步骤在并发启动时互相覆盖；跨两个批次或派发的并发写入仍按“后读后写”处理，这正是要求把共享写入放在串行地基阶段的另一个原因。
+并行批次的多个步骤同时处于 `running` 时，`displayState` 的“任一步骤未结束就是进行中”规则让事情保持**进行中**；全部进入终态后，如果最近批次仍是最后活动且有成员失败，整件事判为**中断**，不会被数组最后一个 `completed` 掩盖。若批次之后还有独立的串行步骤，仍按最后一步判断，但批次摘要继续保留失败信息。批次成员不是原子事务：启动成功的步骤照常计时和归档，启动失败的切片写入批次记录的 `failed`，不会伪造成步骤；即使全部启动失败，也会留下可展示的失败摘要。Host 的一次性写入避免同批步骤在并发启动时互相覆盖；跨两个批次或派发的并发写入仍按“后读后写”处理，这正是要求把共享写入放在串行地基阶段的另一个原因。
 
-`mark_task_needs_input({ task, note })` 只接受派生状态为 `awaiting-acceptance` 或已经是 `needs-input` 的未结束事情；它把结构化说明写进 `task.needsInput`，并让 `displayState` 返回 `needs-input`。进行中、中断、没有步骤或已经结束的事情都会被拒绝，不会把一次运行中的等待伪装成“需要用户补充”。新步骤启动时（`dispatch_task`、`continue_task`、普通 `send_message` 唤醒或平台 `subagent/start`）清除这个标记，因此旧标记不会压住后续“进行中”的显示；面板只读取最后一步的派生状态，不根据工人收尾文字猜测。
+`mark_task_needs_input({ task, note })` 只接受派生状态为 `awaiting-acceptance` 或已经是 `needs-input` 的未结束事情；它把结构化说明写进 `task.needsInput`，并让 `displayState` 返回 `needs-input`。进行中、中断、没有步骤或已经结束的事情都会被拒绝，不会把一次运行中的等待伪装成“需要用户补充”。新步骤启动时（`dispatch_task`、`continue_task`、普通 `send_message` 唤醒或平台 `subagent/start`）清除这个标记，因此旧标记不会压住后续“进行中”的显示；面板读取派生状态与批次摘要，不根据工人收尾文字猜测。
 
 聊天里的 `mark_task_done` 只做一件事：转录用户的宣告。`userSaid` 必须逐字引用用户原话，且不能为空。代码无法核实这段引文真的出现在用户消息里——这道防线是 persona 加可审计的记录：编造的引文会留在台账里，一眼可见，但台账已经错了。面板按钮是另一条真人入口：它记录自己的来源，不需要也不允许模型代写引文。
 
@@ -177,9 +177,9 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 
 每个成功步骤带 `batchId` 与 `scope`；同批中两个**写入模式**（`implement` / `commit`）声明相同非空 `scope` 会在启动前被拒绝，只读切片可以复用范围。字符串相等只能挡住最明显的争抢，不能证明 `src/auth` 与 `src/auth/session.ts` 不相交，所以真正的范围纪律仍由调查后的依赖规划负责。并行工单还会在 prompt 里写明“同批第几片、批次 id、只处理自己的范围，发现共享状态或隐藏依赖就停止交回”，避免工人靠猜。
 
-批次没有 barrier 工具，也不需要在 Host 常驻一个批次状态：完成通知仍逐个到达，`list_tasks` 里 `running` 的步数就是未收口切片数；只有所有步骤都终态，`displayState` 才允许事情进入待验收。主智能体负责等齐、对账并另派集成/验证，批次本身不合并结果。
+批次没有 barrier 工具，也不需要在 Host 常驻一个批次状态：完成通知仍逐个到达，`list_tasks` 里 `running` 的步数就是未收口切片数；只有所有步骤都终态，`displayState` 才允许事情进入待验收。为了不在压缩后丢失整批信息，台账另存一条轻量批次记录：`id`、`count`、`createdAt`、启动失败 `failed`；成员状态不复制，仍由步骤的 `batchId` 派生。`list_tasks` 的 `lastBatchState`、`lastBatchCompleted`、`lastBatchRunning`、`lastBatchFailed`、`lastBatchMembers`、`lastBatchFailures` 就是这份派生摘要。主智能体负责等齐、对账并另派集成/验证，批次本身不合并结果。
 
-台账的派生状态随之调整：**中断**看最后一步，而不是看是否曾有任一步失败。较早一次 `aborted` 后，`continue_task` 成功 `completed`，这件事回到**待验收**；否则一次超时会让事情永久停在中断，后续成功也无法通过面板完成。面板会在软预算后的待验收卡片上提示“只是检查点”，仍然由用户决定是否结束。
+台账的派生状态随之调整：**中断**通常看最后一步，但最近一个并行批次仍是最后活动且批内有成员失败时会覆盖最后一步的 `completed`。较早一次 `aborted` 后，`continue_task` 成功 `completed`，这件事回到**待验收**；否则一次超时会让事情永久停在中断，后续成功也无法通过面板完成。面板会在软预算后的待验收卡片上提示“只是检查点”，仍然由用户决定是否结束。
 
 ### `max-tokens`：两种截断形态
 
@@ -234,6 +234,7 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 - v0.8.0 Host 回归（`npm test`）新增：`mark_task_needs_input` 只接受最后一步 `completed` 的未结束事情，拒绝进行中、中断和已结束记录；待补充说明进入 `list_tasks` 与面板快照；`/complete` 对待补充返回 409；`subagent/start` 等新步骤入口清除标记。面板会在待补充卡片上显示缺口且不提供验收按钮。
 - v0.8.2 Host 回归（`npm test`）新增：`open_task` 拒绝标题开头的 `R33：` / `R33:` 前缀且不消耗 `nextId`；旧标题前缀在 `list_tasks`、继续工单和面板快照中仍被隐藏，真实编号以 `task.id` 为准。
 - v0.9.0 Host 回归（`npm test`）新增：`dispatch_parallel` 一次启动 2–4 个切片，成功者共享 `batchId` 并各自写 `scope`；少于 2 片、缺少 scope、`commit` 切片、两个写者声明同一 scope 时在启动前拒绝；并行 prompt 包含批次位置、范围纪律和冲突停止条件；两个子会话都结束后，事情才从进行中进入待验收；面板快照带出 `batchId` 与 `scope`。
+- v0.9.1 Host 回归（`npm test`）新增：`task.batches` 持久化轻量批次记录（`count`、启动失败、`createdAt`）；批内先失败、最后完成时仍为**中断**；`list_tasks` 带出 `lastBatchState`、完成/运行/失败计数、成员和启动失败；全部启动失败也留有批次记录。隔离 UI harness 验证失败批次提示的渲染。
 - v0.7.0 Host 回归（`npm test`）覆盖：模式/验收必填与预算倒置拒绝；调查工单的只读规则、检查点与 6/10 预算；软预算 `[TIMEBOX]` 与 `soft-sent`；硬预算在 `interruptByParent` 可用时使用它、否则回退 live parent 的 `interrupt`，并写 `hard-interrupted`；`continue_task` 追加步骤、使用 12/20 预算并拒绝运行中；普通 `send_message` 唤醒追加并计时；较早 `aborted` 后重试 `completed` 回到待验收。测试使用注入的假 timer 和临时台账，不接触真实记录。
 - 面板的预算标签与软预算检查点提示使用隔离 React/JSDOM 渲染检查；没有点按真实桌面面板。
 
