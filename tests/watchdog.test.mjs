@@ -17,12 +17,17 @@ const messages = []
 const interrupts = []
 let lastActivation = null
 let activationSerial = 0
+let failNextActivation = false
 
 const service = {
   rootOf(value) { return value },
   getProvider(name) { return name === 'spawn' ? { name: 'spawn' } : undefined },
   resolveMaxDepth() { return 3 },
   async startActivation(request) {
+    if (failNextActivation) {
+      failNextActivation = false
+      throw new Error('capacity full')
+    }
     lastActivation = request
     activationSerial += 1
     return { childId: `child-${activationSerial}`, name: `agent-${activationSerial}` }
@@ -87,7 +92,7 @@ const pendingDelays = () => [...timers.values()].map((timer) => timer.delay).sor
 
 try {
   plugin.apply(ctx, {})
-  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
+  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
 
   const opened = await tools.get('open_task').execute({ title: '有界调查' }, { agent })
   assert.equal(opened.id, 'R1')
@@ -295,6 +300,104 @@ try {
   doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
   assert.equal(doc.tasks[1].steps[0].watchdog, 'hard-interrupted')
   listeners['subagent/end']({ id: 'child-2', parentSessionId: owner, stopReason: 'aborted', lastAssistantMessage: [] })
+  assert.equal(timers.size, 0)
+
+  const opened3 = await tools.get('open_task').execute({ title: '并行修复' }, { agent })
+  await assert.rejects(
+    tools.get('dispatch_parallel').execute({ task: opened3.id, slices: [{ request: '一个', mode: 'implement', effort: 'low', acceptance: '完成' }] }, { agent }),
+    /requires 2–4 slices/,
+  )
+  await assert.rejects(
+    tools.get('dispatch_parallel').execute(
+      {
+        task: opened3.id,
+        slices: [
+          { request: 'A', mode: 'implement', effort: 'low', acceptance: 'A 完成' },
+          { request: 'B', mode: 'implement', effort: 'low', acceptance: 'B 完成', scope: 'src/b' },
+        ],
+      },
+      { agent },
+    ),
+    /scope.*required for each parallel slice/,
+  )
+  await assert.rejects(
+    tools.get('dispatch_parallel').execute(
+      {
+        task: opened3.id,
+        slices: [
+          { request: '提交 A', mode: 'commit', effort: 'low', acceptance: '提交可见', scope: 'git:a' },
+          { request: '提交 B', mode: 'commit', effort: 'low', acceptance: '提交可见', scope: 'git:b' },
+        ],
+      },
+      { agent },
+    ),
+    /commit.*cannot run in a parallel batch/,
+  )
+  await assert.rejects(
+    tools.get('dispatch_parallel').execute(
+      {
+        task: opened3.id,
+        slices: [
+          { request: 'A', mode: 'implement', effort: 'low', acceptance: 'A 完成', scope: 'src/auth' },
+          { request: 'B', mode: 'implement', effort: 'low', acceptance: 'B 完成', scope: 'src/auth' },
+        ],
+      },
+      { agent },
+    ),
+    /share the same scope/,
+  )
+  const batch = await tools.get('dispatch_parallel').execute(
+    {
+      task: opened3.id,
+      slices: [
+        { request: '实现登录', mode: 'implement', effort: 'low', acceptance: '登录用例通过', role: '实现', scope: 'src/auth/**' },
+        { request: '补登录文档', mode: 'implement', effort: 'low', acceptance: '文档包含回滚步骤', role: '文档', scope: 'docs/auth.md' },
+      ],
+    },
+    { agent },
+  )
+  assert.equal(batch.task, opened3.id)
+  assert.equal(batch.launched.length, 2)
+  assert.deepEqual(batch.failed, [])
+  assert.ok(batch.batchId.startsWith('P'))
+  assert.equal(batch.launched[0].childId, 'child-3')
+  assert.equal(batch.launched[1].childId, 'child-4')
+  assert.equal(batch.launched[0].scope, 'src/auth/**')
+  assert.equal(timers.size, 4)
+  const batchPrompt = lastActivation.prompt.map((block) => block.text).join('\n')
+  assert.match(batchPrompt, /【并行切片】/)
+  assert.match(batchPrompt, /docs\/auth\.md/)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  const batchTask = doc.tasks.find((task) => task.id === opened3.id)
+  assert.equal(batchTask.steps.length, 2)
+  assert.equal(batchTask.steps[0].batchId, batch.batchId)
+  assert.equal(batchTask.steps[1].batchId, batch.batchId)
+  assert.equal(batchTask.steps[1].scope, 'docs/auth.md')
+  listeners['subagent/end']({ id: 'child-3', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '登录完成。' }] })
+  listeners['subagent/end']({ id: 'child-4', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '文档完成。' }] })
+  assert.equal(timers.size, 0)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks.find((task) => task.id === opened3.id).steps.every((step) => step.state === 'completed'), true)
+  const batchDone = await tools.get('list_tasks').execute({}, { agent })
+  assert.equal(batchDone.tasks.find((task) => task.id === opened3.id).state, 'awaiting-acceptance')
+
+  failNextActivation = true
+  const partial = await tools.get('dispatch_parallel').execute(
+    {
+      task: opened3.id,
+      slices: [
+        { request: '会失败', mode: 'implement', effort: 'low', acceptance: '不应启动', scope: 'src/fail/**' },
+        { request: '仍应启动', mode: 'implement', effort: 'low', acceptance: '能完成', scope: 'src/ok/**' },
+      ],
+    },
+    { agent },
+  )
+  assert.equal(partial.failed.length, 1)
+  assert.deepEqual(partial.failed, [{ index: 1, error: 'capacity full' }])
+  assert.equal(partial.launched.length, 1)
+  assert.equal(partial.launched[0].childId, 'child-5')
+  assert.equal(timers.size, 2)
+  listeners['subagent/end']({ id: 'child-5', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '成功的一半。' }] })
   assert.equal(timers.size, 0)
 
   console.log('watchdog tests passed')

@@ -69,7 +69,7 @@ plugin.apply(ctx, {})
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/dsh-session-orchestrator/api')
 assert.equal(routes[0].auth, 'required')
-assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
+assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
 
 async function call(method, endpoint, options = {}) {
   const headers = Object.assign({ host: '127.0.0.1:54203' }, options.noHeader ? {} : { 'x-dsh-orchestrator-panel': '1' }, options.headers || {})
@@ -105,7 +105,7 @@ assert.deepEqual(initial.body.snapshot.tasks.map((task) => [task.id, task.state,
 const snapshotR1 = initial.body.snapshot.tasks[0]
 assert.equal(snapshotR1.closedFrom, '')
 assert.equal(snapshotR1.steps.length, 2)
-assert.deepEqual(Object.keys(snapshotR1.steps[0]).sort(), ['childId', 'endedAt', 'hardMinutes', 'mode', 'name', 'role', 'softMinutes', 'startedAt', 'state', 'summary', 'watchdog'])
+assert.deepEqual(Object.keys(snapshotR1.steps[0]).sort(), ['batchId', 'childId', 'endedAt', 'hardMinutes', 'mode', 'name', 'role', 'scope', 'softMinutes', 'startedAt', 'state', 'summary', 'watchdog'])
 assert.equal(snapshotR1.steps[1].summary, tasks[0].steps[1].summary)
 const unknownSession = await call('GET', `${base}/state?session=session-does-not-exist`)
 assert.equal(unknownSession.status, 200)

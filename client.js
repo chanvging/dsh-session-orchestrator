@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
         title: '交办事项',
         awaiting: '待验收',
         needsInput: '待补充',
+        parallel: '并行',
         running: '进行中',
         interrupted: '中断',
         ended: '已结束',
@@ -88,6 +89,7 @@ window.__ModuleLoader__.load({
         title: 'Delegated work',
         awaiting: 'to accept',
         needsInput: 'need input',
+        parallel: 'parallel',
         running: 'active',
         interrupted: 'interrupted',
         ended: 'ended',
@@ -365,6 +367,7 @@ window.__ModuleLoader__.load({
 .dso-step-role{flex:none;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;font-weight:500;white-space:nowrap}
 .dso-step-dot{flex:none;color:var(--dsw-alias-label-secondary);opacity:.7}
 .dso-step-agent{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px}
+.dso-step-batch{flex:none;padding:0 5px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 35%,var(--dsw-alias-border-l1));border-radius:5px;color:var(--dsw-alias-brand-primary);font-size:11px;line-height:17px;white-space:nowrap}
 .dso-step-status{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:2px 4px;margin-left:auto;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;white-space:normal;font-variant-numeric:tabular-nums}
 .dso-step.is-running .dso-step-status{color:var(--dsw-alias-brand-primary)}
 .dso-step.is-interrupted .dso-step-status{color:var(--dsw-alias-state-error-primary)}
@@ -431,6 +434,9 @@ window.__ModuleLoader__.load({
         h('span', { key: 'role', className: 'dso-step-role' }, role),
         h('span', { key: 'sep', className: 'dso-step-dot', 'aria-hidden': true }, '·'),
         h('span', { key: 'agent', className: 'dso-step-agent', title: agentName }, agentName),
+        step.batchId
+          ? h('span', { key: 'batch', className: 'dso-step-batch', title: step.scope || '' }, t('parallel'))
+          : null,
         h('span', { key: 'status', className: 'dso-step-status' },
           status ? h('span', { className: 'dso-step-state' }, status) : null,
           timing ? h('span', { className: 'dso-step-time' }, (status ? ' · ' : '') + timing) : null,

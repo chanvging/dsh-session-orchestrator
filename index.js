@@ -1,5 +1,5 @@
 /**
- * One tool, one job: start a platform subagent with a hardened work order.
+ * One bounded handoff: start a platform subagent with a hardened work order.
  *
  * The platform already creates the child, gives it a catalog row and a capacity
  * slot, delivers its completion notice, and exposes the whole tree through
@@ -11,8 +11,9 @@
  * What the platform's own `subagent` tool does NOT offer is `agentPreset`, so a
  * child cannot get its own tool set, and the work order has no fixed shape. This
  * plugin adds the fixed worker preset, a bounded work order with a checkable
- * acceptance and checkpoints, Host-enforced timeboxes, and a small matter ledger
- * that survives context compression.
+ * acceptance and checkpoints, Host-enforced timeboxes, an optional parallel
+ * batch for independent slices, and a small matter ledger that survives context
+ * compression.
  */
 
 /** Wrap one string in the tool's content-block shape. */
@@ -107,6 +108,10 @@ function denyListFor(ctx) {
 
 const DISPATCH = 'dispatch_task'
 const CONTINUE = 'continue_task'
+const PARALLEL = 'dispatch_parallel'
+const PARALLEL_MIN = 2
+const PARALLEL_MAX = 4
+const PARALLEL_WRITE_MODES = new Set(['implement', 'commit'])
 const REMEMBER = 'remember_session'
 const RECALL = 'recall_sessions'
 const OPEN_TASK = 'open_task'
@@ -552,6 +557,8 @@ function panelTask(task) {
       role: String(step.role ?? ''),
       mode: String(step.mode ?? ''),
       state: String(step.state ?? ''),
+      scope: String(step.scope ?? ''),
+      batchId: String(step.batchId ?? ''),
       startedAt: Number.isFinite(step.startedAt) ? step.startedAt : 0,
       endedAt: Number.isFinite(step.endedAt) ? step.endedAt : 0,
       softMinutes: Number.isFinite(step.softMinutes) ? step.softMinutes : 0,
@@ -809,11 +816,17 @@ function ownerId(ctx, agent) {
   return agent.id
 }
 
-function buildPrompt(args, budget, mode) {
+function buildPrompt(args, budget, mode, parallel) {
   const lines = []
   lines.push(`【任务】${args.request}`)
   if (args.background) lines.push(`【背景】${args.background}`)
   if (args.constraints) lines.push(`【约束】${args.constraints}`)
+  if (args.scope) lines.push(`【范围】${args.scope}`)
+  if (parallel) {
+    lines.push(
+      `【并行切片】本片是同一批 ${parallel.count} 个独立切片中的第 ${parallel.index} 个（批次 ${parallel.batchId}）。只处理【范围】声明的部分，不要碰同批其他切片的文件或模块；发现范围冲突、共享状态或隐藏依赖时立即停止并交回，不要抢写或自行合并。`,
+    )
+  }
   lines.push(`【验收】${requireAcceptance(args.acceptance)}`)
   lines.push(`【工作方式】\n${workRules(mode, budget, false).map((rule) => `- ${rule}`).join('\n')}`)
   lines.push(reportShape(mode))
@@ -1034,6 +1047,113 @@ export function apply(ctx, config) {
     return watchdog.track({ ...values, onSoft: softTimebox, onHard: hardTimebox })
   }
 
+  function prepareWorkSlice(args) {
+    const mode = normalizeMode(args.mode)
+    const budget = resolveBudget(mode, args.softMinutes, args.hardMinutes)
+    requireAcceptance(args.acceptance)
+    const label = args.label || String(args.request ?? '').replace(/\s+/g, ' ').trim().slice(0, 40)
+    if (typeof args.effort !== 'string' || args.effort.length === 0) {
+      throw new Error(
+        `dispatch requires \`effort\` (${effectiveEfforts.join(' / ')}). Nothing is inherited: name the reasoning effort this work deserves and call again.`,
+      )
+    }
+    if (!effectiveEfforts.includes(args.effort)) {
+      throw new Error(
+        `\`effort\` must be one of ${effectiveEfforts.join(', ')}; "${args.effort}" is rejected by the provider, which kills the child instead of the call.`,
+      )
+    }
+    return { mode, budget, label, effort: args.effort }
+  }
+
+  function resolveMatter(exec, rawTask) {
+    const owner = ownerId(ctx, exec.agent)
+    const cwd = workspaceOf(ctx.sessions.get(exec.agent.id))
+    let taskId = ''
+    if (typeof rawTask === 'string' && rawTask.trim().length > 0) {
+      const doc = readTasks(cwd, owner)
+      const found = findTask(doc, rawTask)
+      if (found === undefined) {
+        const open = doc.tasks.filter((task) => displayState(task) !== 'done').map((task) => task.id)
+        throw new Error(
+          `no task "${rawTask}" in this session${open.length > 0 ? `; open matters: ${open.join(', ')}` : '; call open_task first'}.`,
+        )
+      }
+      if (displayState(found) === 'done') {
+        throw new Error(`task ${found.id} is already done; open a new matter instead of dispatching more work under it.`)
+      }
+      taskId = String(found.id)
+    }
+    return { owner, cwd, taskId }
+  }
+
+  async function startBoundedSlice({ service, provider, parent, slice, prepared, parallel }) {
+    const activation = await service.startActivation({
+      provider: provider.name,
+      label: prepared.label,
+      prompt: TEXT(buildPrompt(slice, prepared.budget, prepared.mode, parallel)),
+      parent,
+      /* The child outlives this call, so it must not inherit a turn-scoped signal. */
+      signal: new AbortController().signal,
+      delivery: 'parent',
+      agentPreset: WORKER_PRESET,
+      agentOptions: { reasoningEffort: prepared.effort },
+      cwd: slice.cwd,
+      maxDepth: service.resolveMaxDepth(),
+    })
+    return {
+      childId: String(activation.childId),
+      displayName: String(activation.name ?? prepared.label),
+      startedAt: Date.now(),
+      runKey: newRunKey(),
+      slice,
+      prepared,
+      parallel,
+    }
+  }
+
+  function recordStartedSlices(target, started) {
+    if (started.length === 0 || target.taskId === '') return
+    const fresh = readTasks(target.cwd, target.owner)
+    const task = findTask(fresh, target.taskId)
+    if (task === undefined) return
+    delete task.needsInput
+    task.steps = Array.isArray(task.steps) ? task.steps : []
+    for (const bound of started) {
+      task.steps.push({
+        childId: bound.childId,
+        name: bound.displayName,
+        role: String(bound.slice.role ?? ''),
+        mode: bound.prepared.mode,
+        softMinutes: bound.prepared.budget.softMinutes,
+        hardMinutes: bound.prepared.budget.hardMinutes,
+        scope: String(bound.slice.scope ?? ''),
+        batchId: bound.parallel?.batchId ?? '',
+        state: 'running',
+        startedAt: bound.startedAt,
+        runKey: bound.runKey,
+        watchdog: '',
+      })
+    }
+    task.updatedAt = Date.now()
+    writeTasks(target.cwd, target.owner, fresh)
+  }
+
+  function trackStartedSlice(exec, target, bound) {
+    trackChild({
+      childId: bound.childId,
+      parentSessionId: exec.agent.id,
+      parent: exec.agent,
+      taskId: target.taskId,
+      runKey: target.taskId === '' ? '' : bound.runKey,
+      owner: target.owner,
+      cwd: target.cwd,
+      mode: bound.prepared.mode,
+      softMinutes: bound.prepared.budget.softMinutes,
+      hardMinutes: bound.prepared.budget.hardMinutes,
+      startedAt: bound.startedAt,
+    })
+  }
+
   ctx.effect(
     () =>
       ctx.tools.register({
@@ -1087,6 +1207,11 @@ export function apply(ctx, config) {
               description:
                 'What this step does for the matter: "评审", "实现", "验证". Shown next to the step so the list reads as progress, not as a worker roster.',
             },
+            scope: {
+              type: 'string',
+              description:
+                'Optional owned write scope for this step, e.g. "src/auth/**". Parallel batches use it to keep writers apart; include read-only for investigators.',
+            },
             softMinutes: {
               type: 'integer',
               minimum: 1,
@@ -1132,136 +1257,207 @@ export function apply(ctx, config) {
         async execute(args, exec) {
           const service = subagents(ctx)
           const provider = resolveProvider(service)
-          const mode = normalizeMode(args.mode)
-          const budget = resolveBudget(mode, args.softMinutes, args.hardMinutes)
-          requireAcceptance(args.acceptance)
-          const label = args.label || args.request.replace(/\s+/g, ' ').trim().slice(0, 40)
-
-          /*
-           * The schema says `effort` is required, but a session that started
-           * before that change still validates against its old tool schema —
-           * measured: a dispatch with no effort got through and the child came
-           * out with this session's `max`. Refusing here closes that gap and
-           * costs one retry instead of one wrongly-powered worker.
-           */
-          if (typeof args.effort !== 'string' || args.effort.length === 0) {
-            throw new Error(
-              `dispatch_task requires \`effort\` (${effectiveEfforts.join(' / ')}). Nothing is inherited: name the reasoning effort this work deserves and call again.`,
-            )
-          }
-          /*
-           * The schema enforces this in a fresh session; a session that started
-           * earlier still validates against its old one, so the check is
-           * repeated here where it cannot be skipped.
-           */
-          if (!effectiveEfforts.includes(args.effort)) {
-            throw new Error(
-              `\`effort\` must be one of ${effectiveEfforts.join(', ')}; "${args.effort}" is rejected by the provider, which kills the child instead of the call.`,
-            )
-          }
-
-          /*
-           * Only `reasoningEffort` is selected here. Provider and model stay
-           * unset on purpose: the child then keeps this session's route and the
-           * effort is the only thing that changes. The activation spec resolves
-           * the missing provider and model from the parent.
-           *
-           * The schema requires the effort, so a child never inherits this
-           * session's own effort by omission — measured: a `max` session handed
-           * every worker that did not name an effort its own `max`.
-           */
-          const agentOptions = { reasoningEffort: args.effort }
-
-          /*
-           * Resolve the matter before starting anything. A dispatch that fails
-           * here costs nothing; one that files its step nowhere is invisible in
-           * the list the user actually watches.
-           */
-          const owner = ownerId(ctx, exec.agent)
-          const cwd = workspaceOf(ctx.sessions.get(exec.agent.id))
-          let taskId = ''
-          if (typeof args.task === 'string' && args.task.trim().length > 0) {
-            const doc = readTasks(cwd, owner)
-            const found = findTask(doc, args.task)
-            if (found === undefined) {
-              const open = doc.tasks.filter((task) => displayState(task) !== 'done').map((task) => task.id)
-              throw new Error(
-                `no task "${args.task}" in this session${open.length > 0 ? `; open matters: ${open.join(', ')}` : '; call open_task first'}.`,
-              )
-            }
-            if (displayState(found) === 'done') {
-              throw new Error(`task ${found.id} is already done; open a new matter instead of dispatching more work under it.`)
-            }
-            taskId = String(found.id)
-          }
-
-          const activation = await service.startActivation({
-            provider: provider.name,
-            label,
-            prompt: TEXT(buildPrompt(args, budget, mode)),
-            parent: exec.agent,
-            /* The child outlives this call, so it must not inherit a turn-scoped signal. */
-            signal: new AbortController().signal,
-            delivery: 'parent',
-            agentPreset: WORKER_PRESET,
-            ...(agentOptions === undefined ? {} : { agentOptions }),
-            cwd: args.cwd,
-            maxDepth: service.resolveMaxDepth(),
-          })
-
-          const childId = String(activation.childId)
-          const displayName = String(activation.name ?? label)
-          const startedAt = Date.now()
-          const runKey = newRunKey()
-          if (taskId !== '') {
-            const fresh = readTasks(cwd, owner)
-            const target = findTask(fresh, taskId)
-            if (target !== undefined) {
-              delete target.needsInput
-              target.steps = Array.isArray(target.steps) ? target.steps : []
-              target.steps.push({
-                childId,
-                name: displayName,
-                role: typeof args.role === 'string' ? args.role : '',
-                mode,
-                softMinutes: budget.softMinutes,
-                hardMinutes: budget.hardMinutes,
-                state: 'running',
-                startedAt,
-                runKey,
-                watchdog: '',
-              })
-              target.updatedAt = Date.now()
-              writeTasks(cwd, owner, fresh)
-            }
-          }
-          trackChild({
-            childId,
-            parentSessionId: exec.agent.id,
-            parent: exec.agent,
-            taskId,
-            runKey: taskId === '' ? '' : runKey,
-            owner,
-            cwd,
-            mode,
-            softMinutes: budget.softMinutes,
-            hardMinutes: budget.hardMinutes,
-            startedAt,
-          })
-
+          const prepared = prepareWorkSlice(args)
+          const target = resolveMatter(exec, args.task)
+          const bound = await startBoundedSlice({ service, provider, parent: exec.agent, slice: args, prepared })
+          recordStartedSlices(target, [bound])
+          trackStartedSlice(exec, target, bound)
           return {
-            childId,
-            displayName,
-            mode,
+            childId: bound.childId,
+            displayName: bound.displayName,
+            mode: prepared.mode,
             agentPreset: WORKER_PRESET,
-            effort: args.effort,
-            task: taskId,
-            softMinutes: budget.softMinutes,
-            hardMinutes: budget.hardMinutes,
+            effort: prepared.effort,
+            task: target.taskId,
+            softMinutes: prepared.budget.softMinutes,
+            hardMinutes: prepared.budget.hardMinutes,
           }
         },
       }),
     'session-orchestrator: dispatch_task',
+  )
+
+  ctx.effect(
+    () =>
+      ctx.tools.register({
+        name: PARALLEL,
+        description:
+          'Start 2–4 independent slices in one parallel batch. Use it only after a dependency plan: shared contracts and foundation work must already be done, each slice must have a disjoint write scope (or be read-only), and none may depend on another slice’s output. Do not batch integration or verification with writers, and never batch a `commit`: commit once after the integration check. This returns after all children are launched; reconcile every completion notice before integrating, and run the integration check after the batch.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            task: {
+              type: 'string',
+              description: 'The matter this batch advances, as returned by `open_task` (R1, R2, …). Required: parallel slices must stay visible under one matter.',
+            },
+            slices: {
+              type: 'array',
+              minItems: PARALLEL_MIN,
+              maxItems: PARALLEL_MAX,
+              description: 'Independent slices. Each is a complete work order; keep write scopes disjoint and do not include a slice that needs another slice’s result.',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['request', 'mode', 'acceptance', 'effort', 'scope'],
+                properties: {
+                  request: { type: 'string', description: 'The requirement, one or two sentences, self-contained.' },
+                  background: { type: 'string', description: 'Why this is needed, and which files or data are involved.' },
+                  constraints: { type: 'string', description: 'What must not be touched, and which operations need approval before acting.' },
+                  acceptance: {
+                    type: 'string',
+                    description: 'One to three checkable completion conditions for this slice, including the evidence that proves them.',
+                  },
+                  mode: {
+                    type: 'string',
+                    enum: [...TASK_MODES],
+                    description: 'Phase for this slice. Read-only modes can share a scope; writers must be disjoint.',
+                  },
+                  effort: {
+                    type: 'string',
+                    enum: [...effectiveEfforts],
+                    description: 'Reasoning effort for this slice, judged independently.',
+                  },
+                  role: {
+                    type: 'string',
+                    description: 'What this slice contributes to the matter, e.g. "实现 A", "验证 B". Shown in the step list.',
+                  },
+                  scope: {
+                    type: 'string',
+                    description: 'Required owned write scope (files/directories). Keep it disjoint from every other writer in the batch; use "read-only" for investigators.',
+                  },
+                  label: { type: 'string', description: 'Short display label for this child. Defaults to the request head.' },
+                  softMinutes: { type: 'integer', minimum: 1, maximum: MINUTES_MAX, description: 'Soft budget for this slice; defaults by mode.' },
+                  hardMinutes: { type: 'integer', minimum: 1, maximum: MINUTES_MAX, description: 'Hard budget for this slice; must exceed softMinutes.' },
+                  cwd: { type: 'string', description: 'Working directory for this child. Defaults to this session’s directory.' },
+                },
+              },
+            },
+          },
+          required: ['task', 'slices'],
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              batchId: { type: 'string' },
+              task: { type: 'string' },
+              launched: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    childId: { type: 'string' },
+                    displayName: { type: 'string' },
+                    role: { type: 'string' },
+                    mode: { type: 'string' },
+                    effort: { type: 'string' },
+                    scope: { type: 'string' },
+                    softMinutes: { type: 'integer' },
+                    hardMinutes: { type: 'integer' },
+                  },
+                  required: ['childId', 'displayName', 'role', 'mode', 'effort', 'scope', 'softMinutes', 'hardMinutes'],
+                },
+              },
+              failed: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: { index: { type: 'integer' }, error: { type: 'string' } },
+                  required: ['index', 'error'],
+                },
+              },
+            },
+            required: ['batchId', 'task', 'launched', 'failed'],
+          },
+          render: (_args, value) => {
+            const started = value.launched.length
+            const failed = value.failed.length
+            const names = value.launched.map((item) => `${item.role || item.displayName}（${item.childId}）`).join('、')
+            const errors = value.failed.map((item) => `切片 ${item.index}：${item.error}`).join('；')
+            return TEXT(
+              failed === 0
+                ? `已并行启动 ${started} 个切片（批次 ${value.batchId}，归入 ${value.task}）：${names}。全部完成后再做集成检查。`
+                : `并行批次 ${value.batchId}（归入 ${value.task}）启动了 ${started} 个，${failed} 个失败。已启动：${names || '无'}。失败：${errors}。`,
+            )
+          },
+        },
+        async execute(args, exec) {
+          if (typeof args.task !== 'string' || args.task.trim().length === 0) {
+            throw new Error('dispatch_parallel requires `task`: parallel slices must stay filed under one matter.')
+          }
+          if (!Array.isArray(args.slices) || args.slices.length < PARALLEL_MIN || args.slices.length > PARALLEL_MAX) {
+            throw new Error(`dispatch_parallel requires ${PARALLEL_MIN}–${PARALLEL_MAX} slices; split or batch them deliberately.`)
+          }
+          const service = subagents(ctx)
+          const provider = resolveProvider(service)
+          const target = resolveMatter(exec, args.task)
+          const prepared = args.slices.map((slice, index) => {
+            try {
+              if (typeof slice.scope !== 'string' || slice.scope.trim().length === 0) {
+                throw new Error('`scope` is required for each parallel slice; name what it owns or write "read-only".')
+              }
+              if (slice.mode === 'commit') {
+                throw new Error('`commit` cannot run in a parallel batch; commit once after the integration check.')
+              }
+              return { index, slice, prepared: prepareWorkSlice(slice) }
+            } catch (error) {
+              throw new Error(`slice ${index + 1}: ${error instanceof Error ? error.message : String(error)}`)
+            }
+          })
+          const writerScopes = prepared
+            .filter((item) => PARALLEL_WRITE_MODES.has(item.prepared.mode))
+            .map((item) => String(item.slice.scope ?? '').trim())
+            .filter((scope) => scope.length > 0)
+          const duplicateScope = writerScopes.find((scope, index, all) => all.indexOf(scope) !== index)
+          if (duplicateScope !== undefined) {
+            throw new Error(`dispatch_parallel slices share the same scope "${duplicateScope}"; split the ownership instead of racing on one range.`)
+          }
+          const batchId = `P${newRunKey()}`
+          const settled = await Promise.all(prepared.map(async (item) => {
+            try {
+              const bound = await startBoundedSlice({
+                service,
+                provider,
+                parent: exec.agent,
+                slice: item.slice,
+                prepared: item.prepared,
+                parallel: { batchId, count: prepared.length, index: item.index + 1 },
+              })
+              return { ok: true, index: item.index, bound }
+            } catch (error) {
+              return { ok: false, index: item.index, error }
+            }
+          }))
+          const launched = []
+          const failed = []
+          for (const result of settled) {
+            if (result.ok) launched.push(result.bound)
+            else failed.push({ index: result.index + 1, error: result.error instanceof Error ? result.error.message : String(result.error) })
+          }
+          recordStartedSlices(target, launched)
+          for (const bound of launched) trackStartedSlice(exec, target, bound)
+          return {
+            batchId,
+            task: target.taskId,
+            launched: launched.map((item) => ({
+              childId: item.childId,
+              displayName: item.displayName,
+              role: String(item.slice.role ?? ''),
+              mode: item.prepared.mode,
+              effort: item.prepared.effort,
+              scope: String(item.slice.scope ?? ''),
+              softMinutes: item.prepared.budget.softMinutes,
+              hardMinutes: item.prepared.budget.hardMinutes,
+            })),
+            failed,
+          }
+        },
+      }),
+    'session-orchestrator: dispatch_parallel',
   )
 
   ctx.effect(
@@ -1653,11 +1849,13 @@ export function apply(ctx, config) {
                     lastSoftMinutes: { type: 'integer' },
                     lastHardMinutes: { type: 'integer' },
                     lastWatchdog: { type: 'string' },
+                    lastScope: { type: 'string' },
+                    lastBatchId: { type: 'string' },
                     userSaid: { type: 'string' },
                     closedBy: { type: 'string' },
                     closedFrom: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'needsInputNote', 'needsInputAt', 'steps', 'running', 'last', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'userSaid', 'closedBy', 'closedFrom'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'needsInputNote', 'needsInputAt', 'steps', 'running', 'last', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'lastScope', 'lastBatchId', 'userSaid', 'closedBy', 'closedFrom'],
                 },
               },
             },
@@ -1686,6 +1884,8 @@ export function apply(ctx, config) {
                   )
                 }
                 if (task.last) lines.push(`     最后一步：${task.last}`)
+                if (task.lastScope) lines.push(`     本步范围：${task.lastScope}`)
+                if (task.lastBatchId) lines.push(`     并行批次：${task.lastBatchId}`)
                 if (task.lastSoftMinutes > 0) {
                   const modeLabel = MODE_LABELS[task.lastMode] ?? task.lastMode
                   lines.push(`     本步预算：${modeLabel ? `${modeLabel} · ` : ''}软 ${task.lastSoftMinutes} / 硬 ${task.lastHardMinutes} 分钟`)
@@ -1761,6 +1961,8 @@ export function apply(ctx, config) {
               lastSoftMinutes: lastStep !== undefined && Number.isFinite(lastStep.softMinutes) ? lastStep.softMinutes : 0,
               lastHardMinutes: lastStep !== undefined && Number.isFinite(lastStep.hardMinutes) ? lastStep.hardMinutes : 0,
               lastWatchdog: lastStep === undefined ? '' : String(lastStep.watchdog ?? ''),
+              lastScope: lastStep === undefined ? '' : String(lastStep.scope ?? ''),
+              lastBatchId: lastStep === undefined ? '' : String(lastStep.batchId ?? ''),
               userSaid: String(task.userSaid ?? ''),
               closedBy: closedByOf(task),
               closedFrom: closedFromOf(task),

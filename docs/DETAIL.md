@@ -1,6 +1,6 @@
 # 会话编排器（Session orchestrator）
 
-新增一个 **Orchestrator（编排器）** 智能体预设和八个工具，以及输入框上方的任务面板。这个预设是一个只把工作交给子智能体、自己不干活的会话，因此始终空得出手来接你的下一个需求。v0.7.0 起，每次 activation 还由 Host 施加软/硬时间预算。
+新增一个 **Orchestrator（编排器）** 智能体预设和九个工具，以及输入框上方的任务面板。这个预设是一个只把工作交给子智能体、自己不干活的会话，因此始终空得出手来接你的下一个需求。v0.7.0 起，每次 activation 还由 Host 施加软/硬时间预算；v0.9.0 起，独立切片可以用 `dispatch_parallel` 真正并行启动。
 
 ## 一个包，两个角色
 
@@ -8,18 +8,19 @@ bundle 的 patch 把这个模块加载两次：
 
 | 行 | 角色 | 做什么 |
 |---|---|---|
-| `session-orchestrator` | Host，未设 `role` | 为所有会话注册 `dispatch_task`、`continue_task`、`remember_session`、`recall_sessions`、`open_task`、`list_tasks`、`mark_task_done`、`mark_task_needs_input`；在 Web Host 上注册本会话的任务面板读取与操作路由 |
+| `session-orchestrator` | Host，未设 `role` | 为所有会话注册 `dispatch_task`、`dispatch_parallel`、`continue_task`、`remember_session`、`recall_sessions`、`open_task`、`list_tasks`、`mark_task_done`、`mark_task_needs_input`；在 Web Host 上注册本会话的任务面板读取与操作路由 |
 | `preset-orchestrator` → `orchestrator-scope` | 预设内部，`role: scope` | 只调用 `ctx.tools.restrict({deny})` 收窄那一个预设 |
 
 两行都注册工具会冲突；从 Host 行去限制会收窄所有会话，而不是只收窄一个预设。由 patch 里的 `role` 决定走哪条路。
 
 ## 预设的工具面
 
-没有 shell、写入、读取、搜索。Host 目录当前注册 8 个工具；预设里另有平台自带的管理工具：
+没有 shell、写入、读取、搜索。Host 目录当前注册 9 个工具；预设里另有平台自带的管理工具：
 
 | 保留的工具 | 为什么 |
 |---|---|
 | `dispatch_task` | 新的有界派发入口；总是创建 `standard` 工人，并要求模式、验收和思考力度 |
+| `dispatch_parallel` | 一个批次启动 2–4 个独立切片；要求同一事情、写入范围不重叠，并明确部分启动失败不是回滚 |
 | `continue_task` | 给同一件事的同一个工人下一片工作；要求新的验收和预算，拒绝运行中或已结束的事情 |
 | `mark_task_needs_input` | 最后一步已完成、但下一片必须等用户提供事实、决定或权限时，把未结束的事情标成「待你补充」 |
 | `send_message`、`interrupt_agent` | 给运行中的工人追加指令，或让它停下 |
@@ -28,7 +29,7 @@ bundle 的 patch 把这个模块加载两次：
 | `ask_user_question` | 唯一不能靠派发解决的事——问你 |
 | `todo_write` | 跨多次派发的计划 |
 
-v0.5.0 加入了三个事情台账工具 `open_task`、`list_tasks`、`mark_task_done`；v0.7.0 又加入 `continue_task`；v0.8.0 加入 `mark_task_needs_input`。它们都不命中 `deny`，因此进入预设；Host 目录与 `npm test` 的工具清单均覆盖这 8 个名字。
+v0.5.0 加入了三个事情台账工具 `open_task`、`list_tasks`、`mark_task_done`；v0.7.0 又加入 `continue_task`；v0.8.0 加入 `mark_task_needs_input`；v0.9.0 加入 `dispatch_parallel`。它们都不命中 `deny`，因此进入预设；Host 目录与 `npm test` 的工具清单均覆盖这 9 个名字。
 
 `deny` 也堵住了不经过 shell 就能碰到这台机器的通道：connector agents（它们会启动自带 shell 的本地外部 agent）、`wincu` 的 MCP 工具，以及通用 MCP 资源工具（GUI 自动化可以点按并保存文件），还有 `wait_agent`（在一轮里阻塞等待，和去读文件是同一类错误）。
 
@@ -111,13 +112,15 @@ schema 层的 `required` 后来被证明不够。在改动之前启动的会话�
 | 步骤（一次子智能体运行） | 平台：`subagent/start`、`subagent/end` | running、`completed` / `error` / …，以及工人交回的收尾文字 |
 | 事情（`R1`、`R2`…） | 用户：聊天里宣告后经 `mark_task_done` 转录，或在任务面板点击「验收并结束」「结束这件事」 | 已结束——没有别的途径能让它结束；中断后的结束只表示用户决定不再处理，不改写步骤结果 |
 
-`open_task` 开立事情并返回编号；编号来自台账里的 `nextId` 计数器，和标题无关。标题只写人读的内容；以 `R33：` / `R33:` 开头的标题会被直接拒绝，且拒绝时不消耗 `nextId`，避免模型先猜编号再让插件猜回来。读取旧记录时，显示层仍会忽略这种前缀，避免小号编号与旧标题编号互相矛盾。带 `task` 的 `dispatch_task` 和 `continue_task` 把该次 activation 作为步骤归档到事下，`role` 写明它做什么；步骤另存模式、软/硬预算、内部 `runKey` 与 `watchdog`。`list_tasks` 派生出分组：
+`open_task` 开立事情并返回编号；编号来自台账里的 `nextId` 计数器，和标题无关。标题只写人读的内容；以 `R33：` / `R33:` 开头的标题会被直接拒绝，且拒绝时不消耗 `nextId`，避免模型先猜编号再让插件猜回来。读取旧记录时，显示层仍会忽略这种前缀，避免小号编号与旧标题编号互相矛盾。带 `task` 的 `dispatch_task`、`dispatch_parallel` 和 `continue_task` 把该次 activation 作为步骤归档到事下，`role` 写明它做什么；步骤另存模式、软/硬预算、内部 `runKey`、`watchdog`，并行批次还存 `batchId` 与 `scope`。`list_tasks` 派生出分组：
 
 - **进行中** — 有步骤还在运行，或一步都还没开始
 - **中断** — 最后一步以 `completed` 之外的任何状态结束（`max-tokens`、`error`、`aborted`、`refusal`）。更早失败、但被后续步骤接续的事情不因旧步骤停在中断
 - **待验收** — 所有步骤都已结束，且最后一步是 `completed`，主智能体认为这一片可以交付，而用户还没说这件事结束。这个状态是派生的，永不存储，因为“步骤都做完”不是“事情做完”；软预算后的检查点也落在这里
 - **待你补充** — 最后一步同样 `completed`，但主智能体显式调用 `mark_task_needs_input`，记录它需要用户提供的事实、决定或权限。它与待验收共用“最后一步完成”，区别是下一步被用户阻塞；旧客户端不会猜出这个状态，必须由主智能体主动标记
 - **已结束** — 只在用户说了之后才成立
+
+并行批次的多个步骤同时处于 `running` 时，`displayState` 的“任一步骤未结束就是进行中”规则让事情保持**进行中**；只有所有步骤都进入终态，才按数组最后一步决定**待验收**或**中断**。批次成员不是原子事务：启动成功的步骤照常计时和归档，启动失败的切片只出现在工具返回的 `failed` 列表里，不会被伪造成步骤。Host 的一次性写入避免同批步骤在并发启动时互相覆盖；跨两个批次或派发的并发写入仍按“后读后写”处理，这正是要求把共享写入放在串行地基阶段的另一个原因。
 
 `mark_task_needs_input({ task, note })` 只接受派生状态为 `awaiting-acceptance` 或已经是 `needs-input` 的未结束事情；它把结构化说明写进 `task.needsInput`，并让 `displayState` 返回 `needs-input`。进行中、中断、没有步骤或已经结束的事情都会被拒绝，不会把一次运行中的等待伪装成“需要用户补充”。新步骤启动时（`dispatch_task`、`continue_task`、普通 `send_message` 唤醒或平台 `subagent/start`）清除这个标记，因此旧标记不会压住后续“进行中”的显示；面板只读取最后一步的派生状态，不根据工人收尾文字猜测。
 
@@ -136,7 +139,7 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 | `POST /end-interrupted` | `{ sessionId, taskId }` | v0.6.1：仅把派生状态为 `interrupted` 的事情写为 `state: 'done'`、`closedBy: 'panel'`、`closedFrom: 'interrupted'`、`closedAt`、`updatedAt`，删除 `userSaid`，不改任何步骤；成功返回 `{ ok: true, changed: true, undoUntil, snapshot }`，截止时间规则与幂等规则同 `/complete` |
 | `POST /undo` | `{ sessionId, taskId }` | 仅当事情因面板而结束且 `0 ≤ now - closedAt ≤ 15000`，恢复 `state: 'open'` 并删除 `closedBy`、`closedFrom`、`closedAt`、`userSaid`，返回 `{ ok: true, snapshot }`；过期返回 409 `expired`，来源不是 `panel` 或已经撤销返回 409 `not-panel` |
 
-面板 API 不是公开的模型工具：请求必须带自定义头 `x-dsh-orchestrator-panel: 1`，有 `Origin` 时必须与 `Host` 同源，并由 DSH Web 服务器原有的会话认证把关；状态响应 `no-store`。写入只发生在当前 `sessionId` 对应的台账里。模型仍只有 Host 注册的八个工具，不能调用面板端点。
+面板 API 不是公开的模型工具：请求必须带自定义头 `x-dsh-orchestrator-panel: 1`，有 `Origin` 时必须与 `Host` 同源，并由 DSH Web 服务器原有的会话认证把关；状态响应 `no-store`。写入只发生在当前 `sessionId` 对应的台账里。模型仍只有 Host 注册的九个工具，不能调用面板端点。
 
 `/complete` 对进行中、已中断、待你补充、待验收但还没有步骤的事，以及任何派生状态不是 `awaiting-acceptance` 的开放记录，一律返回 409 `not-awaiting` 和最新快照，不写盘。这样轮询稍有延迟也不会把仍在跑的步骤标成已结束，也不会把“等用户补充”误当成验收。`/end-interrupted` 的校验与撤销语义见下一节。客户端只在请求成功且服务端给出的截止时间尚未过去时显示撤销；计时用响应对应的剩余窗口，不用可能过期的渲染时间。若请求已经落盘但响应丢失或无法解析，界面提示正在核对而不是谎报失败；下一次快照若出现窗口内的面板结束，也会恢复撤销入口，并按快照区分正常完成与中断后结束。撤销条在面板折叠时仍留在任务摘要上方，结束、撤销、过期或按 Esc 收起后有明确的键盘焦点去处：可撤销时到「撤销」，否则到摘要按钮。
 
@@ -158,15 +161,23 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 
 ### Host 时间盒与有界执行（v0.7.0）
 
-这一版把“执行过久”从提示词劝告变成 Host 的计时控制，同时不降低验收标准。`dispatch_task` 与 `continue_task` 都要求 `mode` 和 `acceptance`，并接受可选的 `softMinutes` / `hardMinutes`；默认值见上节表格，校验为 1–240 的整数分钟且软小于硬。执行时重复校验，覆盖仍使用旧 schema 的会话。
+这一版把“执行过久”从提示词劝告变成 Host 的计时控制，同时不降低验收标准。`dispatch_task` 与 `continue_task` 都要求 `mode` 和 `acceptance`，并接受可选的 `softMinutes` / `hardMinutes`；默认值见上节表格，校验为 1–240 的整数分钟且软小于硬。`dispatch_parallel` 对每个切片复用同一套校验和预算。执行时重复校验，覆盖仍使用旧 schema 的会话。
 
-每次 activation 在台账里都有独立步骤和 `runKey`。`dispatch_task` 启动成功后写入步骤并调用 `watchdog.track`；`continue_task` 在发送消息前追加步骤、登记 active 状态并计时。平台 `subagent/start` / `subagent/end` 事件只带持久化的 `info.parentSessionId`（durable direct creator）；插件以它定位直接父会话，需要 live Agent 时再通过 `ctx.agents.get` 取得，用于软提醒或回退中断。普通 `send_message` 唤醒一个已结束的子智能体时，如果没有现成 active，插件会找到它所属的未结束事情、追加一个沿用上次模式和预算的步骤，然后开始计时。`subagent/end` 先 `settle` 计时器，再按 `runKey` 写入终态、收尾文字和已有 watchdog 标记；因此一个子智能体的多次 activation 不会互相覆盖步骤。
+每次 activation 在台账里都有独立步骤和 `runKey`。`dispatch_task` 启动成功后写入步骤并调用 `watchdog.track`；`dispatch_parallel` 并发启动所有切片，成功后一次性写入步骤，再逐个登记 watchdog；`continue_task` 在发送消息前追加步骤、登记 active 状态并计时。平台 `subagent/start` / `subagent/end` 事件只带持久化的 `info.parentSessionId`（durable direct creator）；插件以它定位直接父会话，需要 live Agent 时再通过 `ctx.agents.get` 取得，用于软提醒或回退中断。普通 `send_message` 唤醒一个已结束的子智能体时，如果没有现成 active，插件会找到它所属的未结束事情、追加一个沿用上次模式和预算的步骤，然后开始计时。`subagent/end` 先 `settle` 计时器，再按 `runKey` 写入终态、收尾文字和已有 watchdog 标记；因此一个子智能体的多次 activation 不会互相覆盖步骤。
 
 软预算回调通过 live parent 的 `sendMessage` 发送一段 `[TIMEBOX]`，要求工人停止开新方向、只用已有证据按检查点收口并结束本轮。发送被接受时步骤标记 `soft-sent`，失败则标记 `soft-failed`；这不会取消硬预算。硬预算回调先尝试 `interruptByParent(childId, parentSessionId, 'continuable')`（组合提供时），缺失或抛错时回退到精确 live parent 的 `interrupt(childId, { kind: 'ancestor', agent: parent })`；两种路径都成功才标记 `hard-interrupted`，都失败标记 `hard-failed`。标记只表示请求被接受或失败，不伪造子智能体已停止；最终状态仍来自 `subagent/end`。`hard-failed` 时硬计时器已经消耗，列表明确要求主智能体立即确认并手动处理。
 
 计时器使用 `setTimeout` 并 `unref`，不阻止 Host 进程退出；插件 dispose 时清理。它们不持久化：插件重载、进程崩溃或 Host 重启会丢失仍在运行的 activation 计时。这是已记录的限制，不是完成信号；`list_tasks` 里的 `running` 步骤仍可能需要人工中断。
 
 `continue_task` 不替代 `send_message`：它只处理台账内、同一件事、同一个已归档子智能体的下一片工作。它要求上一片已经结束、当前没有 live watchdog，并要求新的 `mode` 和验收。运行中调用会拒绝；完成后调用会追加步骤而不是覆盖旧回报。主智能体仍可在证据不足时用 `review` 或 `verify` 单独派发，验证者不修改源码。
+
+### 并行批次（v0.9.0）
+
+并行不是把 `dispatch_task` 放进循环。`dispatch_parallel` 一次接收 2–4 个完整工单，先用同一个 `resolveMatter` 路径确认事情未结束，再对每一片独立执行 `prepareWorkSlice`；`scope` 必填，`commit` 切片在启动前拒绝（集成后单独提交），所有校验通过后才调用 `startActivation`，并用 `Promise.all` 让启动请求同时发出。单个切片启动失败不会回滚其他已启动的切片：成功者照常写入 `running` 步骤并计时，失败者只进入输出的 `failed`，序号从 1 开始，对应输入数组的位置。工具因此可能返回“部分成功”，persona 要求主智能体处理它，而不是把整个批次当成已交付。
+
+每个成功步骤带 `batchId` 与 `scope`；同批中两个**写入模式**（`implement` / `commit`）声明相同非空 `scope` 会在启动前被拒绝，只读切片可以复用范围。字符串相等只能挡住最明显的争抢，不能证明 `src/auth` 与 `src/auth/session.ts` 不相交，所以真正的范围纪律仍由调查后的依赖规划负责。并行工单还会在 prompt 里写明“同批第几片、批次 id、只处理自己的范围，发现共享状态或隐藏依赖就停止交回”，避免工人靠猜。
+
+批次没有 barrier 工具，也不需要在 Host 常驻一个批次状态：完成通知仍逐个到达，`list_tasks` 里 `running` 的步数就是未收口切片数；只有所有步骤都终态，`displayState` 才允许事情进入待验收。主智能体负责等齐、对账并另派集成/验证，批次本身不合并结果。
 
 台账的派生状态随之调整：**中断**看最后一步，而不是看是否曾有任一步失败。较早一次 `aborted` 后，`continue_task` 成功 `completed`，这件事回到**待验收**；否则一次超时会让事情永久停在中断，后续成功也无法通过面板完成。面板会在软预算后的待验收卡片上提示“只是检查点”，仍然由用户决定是否结束。
 
@@ -208,9 +219,9 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 
 ## 已验证
 
-- Host 目录注册了八个工具；安装后插件摘要报告 `failed: 0`。`continue_task`、预算参数与 v0.8.0 的待补充状态在 `npm test` 中覆盖。
+- Host 目录注册了九个工具；安装后插件摘要报告 `failed: 0`。`dispatch_parallel`、`continue_task`、预算参数与 v0.8.0 的待补充状态在 `npm test` 中覆盖。
 - 预设行出现在预设列表中，与内置预设并列。
-- 在合并之前，同一份预设内容实测为 8 个工具，没有 `read` / `grep` / `glob` / shell / `connector_*` / `mcp__wincu__*` / MCP 资源工具。
+- 同一份预设内容实测为 9 个工具，没有 `read` / `grep` / `glob` / shell / `connector_*` / `mcp__wincu__*` / MCP 资源工具。
 - `dispatch_task` 从一个自身没有任何工具的会话调用，也给了子会话 `standard`；必填的 `effort` 实测落到子会话（`low` 记录为 `low`，会话本身仍是 `max`；`medium` 被 profile 映射为 `high`）。
 - 登记表往返与作用域：`remember_session` 把条目写进编排会话自己目录下的文件，`recall_sessions` 在那里读回；旧工作区级文件里的条目在首次读取时迁入了新目录。
 - 事情生命周期：`open_task` 返回 `R1`；带 `task: R1` 的派发被列在“进行中”并带一个运行中的步骤；子会话结束后 `list_tasks` 显示“待验收”，并带上从 `subagent/end` 取得的收尾文字——事情本身仍未结束，这正是设计意图。
@@ -222,6 +233,7 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 - v0.6.1 还以隔离的 React/JSDOM 渲染和模拟面板响应验证了中英文界面：只有相应卡片出现操作按钮、提交期间的禁用与忙碌提示、成功后的折叠归档与来源、撤销恢复中断的提示、过期撤销、状态已变的 409 冲突、响应丢失后经轮询恢复撤销入口，以及原有正常完成流程。这些验证没有读取或修改桌面的真实任务台账。
 - v0.8.0 Host 回归（`npm test`）新增：`mark_task_needs_input` 只接受最后一步 `completed` 的未结束事情，拒绝进行中、中断和已结束记录；待补充说明进入 `list_tasks` 与面板快照；`/complete` 对待补充返回 409；`subagent/start` 等新步骤入口清除标记。面板会在待补充卡片上显示缺口且不提供验收按钮。
 - v0.8.2 Host 回归（`npm test`）新增：`open_task` 拒绝标题开头的 `R33：` / `R33:` 前缀且不消耗 `nextId`；旧标题前缀在 `list_tasks`、继续工单和面板快照中仍被隐藏，真实编号以 `task.id` 为准。
+- v0.9.0 Host 回归（`npm test`）新增：`dispatch_parallel` 一次启动 2–4 个切片，成功者共享 `batchId` 并各自写 `scope`；少于 2 片、缺少 scope、`commit` 切片、两个写者声明同一 scope 时在启动前拒绝；并行 prompt 包含批次位置、范围纪律和冲突停止条件；两个子会话都结束后，事情才从进行中进入待验收；面板快照带出 `batchId` 与 `scope`。
 - v0.7.0 Host 回归（`npm test`）覆盖：模式/验收必填与预算倒置拒绝；调查工单的只读规则、检查点与 6/10 预算；软预算 `[TIMEBOX]` 与 `soft-sent`；硬预算在 `interruptByParent` 可用时使用它、否则回退 live parent 的 `interrupt`，并写 `hard-interrupted`；`continue_task` 追加步骤、使用 12/20 预算并拒绝运行中；普通 `send_message` 唤醒追加并计时；较早 `aborted` 后重试 `completed` 回到待验收。测试使用注入的假 timer 和临时台账，不接触真实记录。
 - 面板的预算标签与软预算检查点提示使用隔离 React/JSDOM 渲染检查；没有点按真实桌面面板。
 
