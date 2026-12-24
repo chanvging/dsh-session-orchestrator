@@ -1,4 +1,4 @@
-# dsh-session-orchestrator
+# @chanvging/dsh-session-orchestrator
 
 一个 DeepSeek Harness 插件，新增 **Orchestrator（编排器）** 智能体预设：这种会话不自己干活，只把工作派给子智能体；它记录你交代的每件**事情**，并且绝不自作主张宣布某件事已经结束。
 
@@ -128,7 +128,7 @@
 
 ```yaml
 - id: session-orchestrator
-  name: dsh-session-orchestrator
+  name: '@chanvging/dsh-session-orchestrator'
   config:
     efforts: [low, high, xhigh, max]
 ```
@@ -166,7 +166,7 @@
 从 npm 安装（发布后）：
 
 ```sh
-dsh plugin add dsh-session-orchestrator
+dsh plugin add @chanvging/dsh-session-orchestrator
 ```
 
 或从本地检出安装：

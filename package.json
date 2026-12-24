@@ -1,5 +1,5 @@
 {
-  "name": "dsh-session-orchestrator",
+  "name": "@chanvging/dsh-session-orchestrator",
   "version": "0.9.1",
   "description": "Adds an Orchestrator agent preset and tools: a session that delegates work to subagents instead of doing it, tracks the matters you asked for, and never marks one finished unless you say so.",
   "type": "module",
@@ -54,5 +54,8 @@
   "bugs": {
     "url": "https://github.com/chanvging/dsh-session-orchestrator/issues"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  }
 }

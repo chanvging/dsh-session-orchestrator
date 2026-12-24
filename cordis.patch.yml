@@ -9,7 +9,7 @@
 #    narrow every session instead of one preset.
 - insert:
     - id: session-orchestrator
-      name: 'dsh-session-orchestrator'
+      name: '@chanvging/dsh-session-orchestrator'
     - id: preset-orchestrator
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -19,7 +19,7 @@
         order: 2
         plugins:
           - id: orchestrator-scope
-            name: 'dsh-session-orchestrator'
+            name: '@chanvging/dsh-session-orchestrator'
             config:
               role: scope
           - id: persona

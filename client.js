@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-session-orchestrator',
+  id: '@chanvging/dsh-session-orchestrator',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -1015,7 +1015,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      name: 'dsh-session-orchestrator',
+      name: '@chanvging/dsh-session-orchestrator',
       inject: [],
       apply(ctx) {
         let locale = null

@@ -72,7 +72,7 @@ v0.5.1 起【工作方式】还带两条纪律：
 
 ```yaml
 - id: session-orchestrator
-  name: dsh-session-orchestrator
+  name: '@chanvging/dsh-session-orchestrator'
   config:
     efforts: [low, medium, high]
 ```
