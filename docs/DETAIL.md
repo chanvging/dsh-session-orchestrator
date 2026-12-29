@@ -1,6 +1,6 @@
 # 会话编排器（Session orchestrator）
 
-新增一个 **Orchestrator（编排器）** 智能体预设和九个工具，以及输入框上方的任务面板。这个预设是一个只把工作交给子智能体、自己不干活的会话，因此始终空得出手来接你的下一个需求。v0.7.0 起，每次 activation 还由 Host 施加软/硬时间预算；v0.9.0 起，独立切片可以用 `dispatch_parallel` 真正并行启动。
+新增一个 **Orchestrator（编排器）** 智能体预设和十二个工具，以及输入框上方的任务面板。这个预设是一个只把工作交给子智能体、自己不干活的会话，因此始终空得出手来接你的下一个需求。v0.7.0 起，每次 activation 还由 Host 施加软/硬时间预算；v0.9.0 起，独立切片可以用 `dispatch_parallel` 真正并行启动；v0.10.0 起事项只放用户关心的扁平结果，休眠工人接管与唤醒全部经过台账，原生 `send_message` 被禁用；v0.11.0 加入可选的版本化共享简报、追加式共享笔记、工单与自述自动留档，以及按需启动的全新只读独立复核。
 
 ## 一个包，两个角色
 
@@ -8,59 +8,64 @@ bundle 的 patch 把这个模块加载两次：
 
 | 行 | 角色 | 做什么 |
 |---|---|---|
-| `session-orchestrator` | Host，未设 `role` | 为所有会话注册 `dispatch_task`、`dispatch_parallel`、`continue_task`、`remember_session`、`recall_sessions`、`open_task`、`list_tasks`、`mark_task_done`、`mark_task_needs_input`；在 Web Host 上注册本会话的任务面板读取与操作路由 |
+| `session-orchestrator` | Host，未设 `role` | 为所有会话注册 `dispatch_task`、`dispatch_parallel`、`continue_task`、`remember_session`、`recall_sessions`、`open_task`、`list_tasks`、`mark_task_done`、`mark_task_needs_input`、`update_brief`、`record_task_note`、`verify_step`；在 Web Host 上注册本会话的任务面板读取与操作路由 |
 | `preset-orchestrator` → `orchestrator-scope` | 预设内部，`role: scope` | 只调用 `ctx.tools.restrict({deny})` 收窄那一个预设 |
 
 两行都注册工具会冲突；从 Host 行去限制会收窄所有会话，而不是只收窄一个预设。由 patch 里的 `role` 决定走哪条路。
 
 ## 预设的工具面
 
-没有 shell、写入、读取、搜索。Host 目录当前注册 9 个工具；预设里另有平台自带的管理工具：
+没有 shell、写入、读取、搜索。Host 目录当前注册 12 个工具；预设里另有平台自带的管理工具：
 
 | 保留的工具 | 为什么 |
 |---|---|
 | `dispatch_task` | 新的有界派发入口；总是创建 `standard` 工人，并要求模式、验收和思考力度 |
 | `dispatch_parallel` | 一个批次启动 2–4 个独立切片；要求同一事情、写入范围不重叠，并明确部分启动失败不是回滚 |
-| `continue_task` | 给同一件事的同一个工人下一片工作；要求新的验收和预算，拒绝运行中或已结束的事情 |
-| `mark_task_needs_input` | 最后一步已完成、但下一片必须等用户提供事实、决定或权限时，把未结束的事情标成「待你补充」 |
-| `send_message`、`interrupt_agent` | 给运行中的工人追加指令，或让它停下 |
+| `continue_task` | 给本会话已有的休眠工人下一片工作，可以把它从其他事项或未登记状态纳入指定事项；要求新的验收和预算，拒绝运行中或已结束的事情 |
+| `open_task` / `list_tasks` | 开立用户事项；查看分组、共享简报与有效笔记、步骤绑定、留档位置和最近独立复核结论 |
+| `update_brief` / `record_task_note` | 可选地维护稳定方向的小型版本化简报，追加有后果的决定、事实、假设或疑问；普通笔记不升版本 |
+| `verify_step` | 按需另派全新只读复核者，复核某个已完成步骤的归档工单与证据；结论是咨询性的审查者判断，不是自动验收 |
+| `mark_task_needs_input` | 最后一步已完成、且命中重大阻塞例外（只有用户能提供的事实、重大方向决定或授权，无法靠已确认方向或安全、可逆默认解决）时，把未结束的事情标成「待你补充」 |
+| `interrupt_agent` | 让运行中的工人停下 |
 | `list_agents` | 进度视图 |
 | `remember_session`、`recall_sessions` | 对本会话自己子智能体的持久备注 |
-| `ask_user_question` | 唯一不能靠派发解决的事——问你 |
+| `ask_user_question` | 只用于开局方向对齐，或执行中真正重大、无法安全默认的阻塞例外；不用于普通取舍和进度确认 |
 | `todo_write` | 跨多次派发的计划 |
 
-v0.5.0 加入了三个事情台账工具 `open_task`、`list_tasks`、`mark_task_done`；v0.7.0 又加入 `continue_task`；v0.8.0 加入 `mark_task_needs_input`；v0.9.0 加入 `dispatch_parallel`。它们都不命中 `deny`，因此进入预设；Host 目录与 `npm test` 的工具清单均覆盖这 9 个名字。
+v0.5.0 加入了三个事情台账工具 `open_task`、`list_tasks`、`mark_task_done`；v0.7.0 又加入 `continue_task`；v0.8.0 加入 `mark_task_needs_input`；v0.9.0 加入 `dispatch_parallel`；v0.11.0 加入 `update_brief`、`record_task_note`、`verify_step`。它们都不命中 `deny`，因此进入预设；Host 目录与 `npm test` 的工具清单均覆盖这 12 个名字。前两个新写入工具和 `verify_step` 执行时还会检查调用方是编排树的根会话；工人可以报告新发现，不能直接改共享方向或记录复核 verdict。
 
-`deny` 也堵住了不经过 shell 就能碰到这台机器的通道：connector agents（它们会启动自带 shell 的本地外部 agent）、`wincu` 的 MCP 工具，以及通用 MCP 资源工具（GUI 自动化可以点按并保存文件），还有 `wait_agent`（在一轮里阻塞等待，和去读文件是同一类错误）。
+`deny` 也堵住了不经过 shell 就能碰到这台机器的通道：connector agents（它们会启动自带 shell 的本地外部 agent）、`wincu` 的 MCP 工具，以及通用 MCP 资源工具（GUI 自动化可以点按并保存文件），还有 `wait_agent`（在一轮里阻塞等待，和去读文件是同一类错误）。v0.10.0 起 `send_message` 也被拒绝：它可以直接唤醒任何 worker，却不携带事项、角色、验收和预算，平台事件事后只能猜它属于哪件事，无法可靠补记。插件内部仍通过平台 `subagents.sendMessage` 投递 watchdog 提醒和 `continue_task` 工单，所以禁用模型工具不影响它们。
 
 这个列表不只有静态部分。按名字精确拒绝总会落后于变化中的工具集，而且这不是假设：`wincu` 服务改过好几个工具名，还加过 `batch`，它的 `steps` 可以执行 click、keypress、set_value、type_text——每一个都是被禁的动作，却全都能通过一个名单上从未出现过的名字触达。所以激活时还会读取实时目录，把找到的每个 `mcp__wincu__*` 和 `connector_*` 都加进拒绝名单。静态名单里仍保留着已经没有任何工具提供的旧名字；这没问题，反而让名单领先于目录。
 
 ## 有界工单、时间盒与检查点
 
-工单包含任务、背景、约束、可判定验收、工作方式、检查点和回报结构。`mode` 与 `acceptance` 在 schema 和执行时都必填；执行时重复校验，是为了覆盖仍按旧 schema 校验的会话。五种模式：
+工单包含任务、背景、约束、可核对验收或粗略成功信号、工作方式、检查点和回报结构。`mode` 与 `acceptance` 在 schema 和执行时都必填；执行时重复校验，是为了覆盖仍按旧 schema 校验的会话。v0.11.0 的字段说明和校验信息已改为“结果或可信成功信号”，不再要求每步写成机械检查清单，探索性工作可描述可信答案会建立什么。五种模式仍然固定各自的权限与目的边界，但边界内的方法、顺序与节奏由工人自主：
 
 - `investigate`：只读调查，只回答问题；不改文件、不启动服务、不跑全量测试，回报压到三段。
-- `implement`：只做本片改动，不执行 git 写操作；除非验收要求，不跑全量测试。
-- `review`：只读评审；结论必须来自实际命令或实际复现并贴出输出。
-- `verify`：只验证不修源码；执行验收指定的检查，报告真实通过/失败/跳过数。
+- `implement`：只做本片改动，不执行 git 写操作；验证以支撑结论为度，通常先跑定向测试，若交界风险确需更广回归可说明理由后运行，不无目的扩到全量或无关模块。
+- `review`：只读评审；结论必须来自实际命令或实际复现并贴出输出；聚焦本轮，但会改变结论的关联问题也报告。
+- `verify`：只验证不修源码；可自主选择能支持结论的检查并报告真实结果，阅读代码不能冒充实际运行；普通验证工人的报告不被当作独立复核 verdict。
 - `commit`：实现与验证已完成才允许 git 写操作，并在证据里给出提交哈希与信息。
 
-停止条件：“它一直在查”是工人跑偏最常见的方式，因此工单要求：
+停止条件在 v0.11.0 调整为保留自主性的版本：
 
-- **验收满足 → 停。** 剩余工作写进“遗留与风险”，由派发方决定是否另开一片。
-- **连续两次尝试没有产生新的可验证信息 → 停。** 报告已经排除了什么，而不是换措辞重试。
-- **检查点 → 停并交回。** 范围要越界、出现第二个独立问题、需要新的产品或权限决定，或预算到点时，不再扩展，按检查点格式结束本轮。
+- **结论已有足够证据，或边际收益明显下降 → 收口。** 写清已确认、仍未知与建议下一步；不为了清空所有可做项拖住可用结果，也不能拿它逃避难而关键的一步。剩余工作由派发方决定是否另开一片。
+- **连续两次尝试没有产生新的可验证信息 → 停。** 报告已经排除了什么、卡在哪里、建议换什么角度，而不是换措辞重试。
+- **只有真正需要交回时才按检查点停。** 发现第二个独立问题可以先记下；若它阻塞本轮、需要新的产品/权限决定，或范围/预算将明显超出，才按检查点结束。普通歧义靠代码、证据或安全可逆的小实验自行解决，不逐项请示。
 
 Host 不等工人自己报告：每次 activation 都登记开始时间，并按模式默认值设软、硬两个计时器（`investigate` 6/10、`implement` 20/35、`review`/`verify` 12/20、`commit` 5/10 分钟）。软预算通过 `sendMessage` 发 `[TIMEBOX]`，要求工人停止开新方向、只用已有证据收口；硬预算优先用 `interruptByParent`，缺失时回退到精确 live parent 的 `interrupt`。步骤通常以 `aborted` 结束，其事项落到**中断**；最终状态以平台回报为准，若它恰在此前完成，`hard-interrupted` 标记仍提示结果可能不完整，必须核对证据。软硬预算均可通过 `softMinutes` / `hardMinutes` 覆盖，校验为 1–240 的整数分钟且软小于硬。主智能体不轮询、不持表；它收到完成通知后只做语义判断：继续、收窄、结束这一片或停止。
 
-计时器是插件进程内的，不是持久调度器。插件重载、进程崩溃或 Host 重启会丢失仍在运行的 watchdog；这不能被解释成子智能体已经安全停止。之后必须从 `list_tasks` 的最新步骤判断真实状态，必要时重新派发或手动中断。较早启动、尚无新预算字段的步骤在普通 `send_message` 唤醒时按模式默认值重新计时。
+计时器是插件进程内的，不是持久调度器。插件重载、进程崩溃或 Host 重启会丢失仍在运行的 watchdog；这不能被解释成子智能体已经安全停止。之后必须从 `list_tasks` 的最新步骤判断真实状态，必要时重新派发或手动中断。较早启动、尚无新预算字段的步骤在兼容的普通唤醒路径里按模式默认值重新计时；v0.10.0 起编排器已不再暴露原生 `send_message`。
 
-v0.5.1 起【工作方式】还带两条纪律：
+v0.5.1 起【工作方式】还带两条纪律，v0.11.0 继续保留并补充“方向和自主”“诚实与证据”：
 
 - **输出纪律**：每一步只做一个决定，想清楚下一步就直接调工具，不在思考里反复推演同一分支；思考与回答共用输出上限，思考过长会让这一步被截断、回答不完整。最终回报只写结论与关键证据，不整段粘贴文件内容或日志。收到“继续”时，接着已有输出往下写，不从头重写。
 - **上下文纪律**：不要因为对话变长、自估接近上下文上限就提前收尾、跳过验收或要求换新会话；平台会在接近上限时自动压缩较早历史，本会话可以继续把验收做完。
+- **方向和自主（v0.11.0）**：方法、顺序、工具和局部取舍由执行者决定，可以挑战错误前提、提出有证据支持的更优路线；不能擅自改变用户可见目标、越过硬边界或扩到无关模块。偏离与发现要写进回报。
+- **诚实与证据（v0.11.0）**：实际运行结果、从代码推断的结论和未验证猜测分开写；没跑过的测试不得写成通过。最终报告由宿主自动归档为“工人自述”，它不是独立验证。
 
-检查点不是平台事件，也不是新状态：它就是一次 activation 的结束。提前收口时工人最多写 8 行——当前结论、已完成、证据、未确认或越界、建议下一步（最多 2 项）。每个步骤在台账里记录 `mode`、`softMinutes`、`hardMinutes`、`runKey` 和 `watchdog`（`soft-sent` / `soft-failed` / `hard-interrupted` / `hard-failed`），供列表与面板区分“正常完成”“软预算后收口”“被硬预算中断”。
+检查点不是平台事件，也不是新状态：它就是一次 activation 的结束。提前收口时工人最多写 8 行——当前结论、已完成、证据、未确认或越界、建议下一步（最多 2 项）。每个步骤在台账里记录 `mode`、`softMinutes`、`hardMinutes`、`runKey` 和 `watchdog`（`soft-sent` / `soft-failed` / `hard-interrupted` / `hard-failed`），供列表与面板区分“正常完成”“软预算后收口”“被硬预算中断”。v0.11.0 的新步骤还可带简报版本、笔记快照 id、工单留档与哈希、自述报告位置/哈希；独立复核步骤另有 kind/verdict 等，见后文。
 
 ## 思考力度
 
@@ -114,15 +119,17 @@ schema 层的 `required` 后来被证明不够。在改动之前启动的会话�
 
 `open_task` 开立事情并返回编号；编号来自台账里的 `nextId` 计数器，和标题无关。标题只写人读的内容；以 `R33：` / `R33:` 开头的标题会被直接拒绝，且拒绝时不消耗 `nextId`，避免模型先猜编号再让插件猜回来。读取旧记录时，显示层仍会忽略这种前缀，避免小号编号与旧标题编号互相矛盾。带 `task` 的 `dispatch_task`、`dispatch_parallel` 和 `continue_task` 把该次 activation 作为步骤归档到事下，`role` 写明它做什么；步骤另存模式、软/硬预算、内部 `runKey`、`watchdog`，并行批次还存 `batchId` 与 `scope`。`list_tasks` 派生出分组：
 
+事项表保持**扁平**，没有父子关系，也不做汇总。`open_task` 的语义只开用户会独立关心、会独立验收的交付物；模型自己的调研、实现、验证、整理和临时分组都是内部步骤。如果模型已经把工作拆成几个面向用户的事项，就不再为同一批工作另开伞形事项；如果只有一个面向用户的结果，就只开那一个，需求条目和执行阶段都作为步骤。怎样划分留给大模型判断，插件只记录用户真正需要看到的验收单位。现有编号、面板和工具签名都不引入 `parentId` 或派生汇总字段。
+
 - **进行中** — 有步骤还在运行，或一步都还没开始
 - **中断** — 最后一步以 `completed` 之外的任何状态结束（`max-tokens`、`error`、`aborted`、`refusal`），或者**最近一个并行批次仍是最后活动且批内有成员失败**。更早失败、但被后续步骤接续的串行事情不因旧步骤停在中断
 - **待验收** — 所有步骤都已结束，最后一步是 `completed`，且最近并行批次没有未接续的失败，主智能体认为这一片可以交付，而用户还没说这件事结束。这个状态是派生的，永不存储，因为“步骤都做完”不是“事情做完”；软预算后的检查点也落在这里
-- **待你补充** — 最后一步同样 `completed`，但主智能体显式调用 `mark_task_needs_input`，记录它需要用户提供的事实、决定或权限。它与待验收共用“最后一步完成”，区别是下一步被用户阻塞；旧客户端不会猜出这个状态，必须由主智能体主动标记
+- **待你补充** — 最后一步同样 `completed`，但主智能体显式调用 `mark_task_needs_input`，记录只有用户才能提供的重大事实、方向决定或授权。普通的命名、风格、实现方式和可逆权衡不应该进入这里。它与待验收共用“最后一步完成”，区别是下一步被重大例外阻塞；旧客户端不会猜出这个状态，必须由主智能体主动标记
 - **已结束** — 只在用户说了之后才成立
 
 并行批次的多个步骤同时处于 `running` 时，`displayState` 的“任一步骤未结束就是进行中”规则让事情保持**进行中**；全部进入终态后，如果最近批次仍是最后活动且有成员失败，整件事判为**中断**，不会被数组最后一个 `completed` 掩盖。若批次之后还有独立的串行步骤，仍按最后一步判断，但批次摘要继续保留失败信息。批次成员不是原子事务：启动成功的步骤照常计时和归档，启动失败的切片写入批次记录的 `failed`，不会伪造成步骤；即使全部启动失败，也会留下可展示的失败摘要。Host 的一次性写入避免同批步骤在并发启动时互相覆盖；跨两个批次或派发的并发写入仍按“后读后写”处理，这正是要求把共享写入放在串行地基阶段的另一个原因。
 
-`mark_task_needs_input({ task, note })` 只接受派生状态为 `awaiting-acceptance` 或已经是 `needs-input` 的未结束事情；它把结构化说明写进 `task.needsInput`，并让 `displayState` 返回 `needs-input`。进行中、中断、没有步骤或已经结束的事情都会被拒绝，不会把一次运行中的等待伪装成“需要用户补充”。新步骤启动时（`dispatch_task`、`continue_task`、普通 `send_message` 唤醒或平台 `subagent/start`）清除这个标记，因此旧标记不会压住后续“进行中”的显示；面板读取派生状态与批次摘要，不根据工人收尾文字猜测。
+`mark_task_needs_input({ task, note })` 只接受派生状态为 `awaiting-acceptance` 或已经是 `needs-input` 的未结束事情；它把结构化说明写进 `task.needsInput`，并让 `displayState` 返回 `needs-input`。进行中、中断、没有步骤或已经结束的事情都会被拒绝，不会把一次运行中的等待伪装成“需要用户补充”。工具描述与 persona 都把它收窄到重大阻塞例外：普通产品取舍、风格、实现细节、可逆默认和进度确认由编排器自行决定并记录假设，不调用它打断用户。新步骤启动时（`dispatch_task`、`continue_task`、兼容的普通唤醒或平台 `subagent/start`）清除这个标记，因此旧标记不会压住后续“进行中”的显示；面板读取派生状态与批次摘要，不根据工人收尾文字猜测。
 
 聊天里的 `mark_task_done` 只做一件事：转录用户的宣告。`userSaid` 必须逐字引用用户原话，且不能为空。代码无法核实这段引文真的出现在用户消息里——这道防线是 persona 加可审计的记录：编造的引文会留在台账里，一眼可见，但台账已经错了。面板按钮是另一条真人入口：它记录自己的来源，不需要也不允许模型代写引文。
 
@@ -139,7 +146,7 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 | `POST /end-interrupted` | `{ sessionId, taskId }` | v0.6.1：仅把派生状态为 `interrupted` 的事情写为 `state: 'done'`、`closedBy: 'panel'`、`closedFrom: 'interrupted'`、`closedAt`、`updatedAt`，删除 `userSaid`，不改任何步骤；成功返回 `{ ok: true, changed: true, undoUntil, snapshot }`，截止时间规则与幂等规则同 `/complete` |
 | `POST /undo` | `{ sessionId, taskId }` | 仅当事情因面板而结束且 `0 ≤ now - closedAt ≤ 15000`，恢复 `state: 'open'` 并删除 `closedBy`、`closedFrom`、`closedAt`、`userSaid`，返回 `{ ok: true, snapshot }`；过期返回 409 `expired`，来源不是 `panel` 或已经撤销返回 409 `not-panel` |
 
-面板 API 不是公开的模型工具：请求必须带自定义头 `x-dsh-orchestrator-panel: 1`，有 `Origin` 时必须与 `Host` 同源，并由 DSH Web 服务器原有的会话认证把关；状态响应 `no-store`。写入只发生在当前 `sessionId` 对应的台账里。模型仍只有 Host 注册的九个工具，不能调用面板端点。
+面板 API 不是公开的模型工具：请求必须带自定义头 `x-dsh-orchestrator-panel: 1`，有 `Origin` 时必须与 `Host` 同源，并由 DSH Web 服务器原有的会话认证把关；状态响应 `no-store`。写入只发生在当前 `sessionId` 对应的台账里。模型仍只有 Host 注册的十二个工具，不能调用面板端点。
 
 `/complete` 对进行中、已中断、待你补充、待验收但还没有步骤的事，以及任何派生状态不是 `awaiting-acceptance` 的开放记录，一律返回 409 `not-awaiting` 和最新快照，不写盘。这样轮询稍有延迟也不会把仍在跑的步骤标成已结束，也不会把“等用户补充”误当成验收。`/end-interrupted` 的校验与撤销语义见下一节。客户端只在请求成功且服务端给出的截止时间尚未过去时显示撤销；计时用响应对应的剩余窗口，不用可能过期的渲染时间。若请求已经落盘但响应丢失或无法解析，界面提示正在核对而不是谎报失败；下一次快照若出现窗口内的面板结束，也会恢复撤销入口，并按快照区分正常完成与中断后结束。撤销条在面板折叠时仍留在任务摘要上方，结束、撤销、过期或按 Esc 收起后有明确的键盘焦点去处：可撤销时到「撤销」，否则到摘要按钮。
 
@@ -163,13 +170,25 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 
 这一版把“执行过久”从提示词劝告变成 Host 的计时控制，同时不降低验收标准。`dispatch_task` 与 `continue_task` 都要求 `mode` 和 `acceptance`，并接受可选的 `softMinutes` / `hardMinutes`；默认值见上节表格，校验为 1–240 的整数分钟且软小于硬。`dispatch_parallel` 对每个切片复用同一套校验和预算。执行时重复校验，覆盖仍使用旧 schema 的会话。
 
-每次 activation 在台账里都有独立步骤和 `runKey`。`dispatch_task` 启动成功后写入步骤并调用 `watchdog.track`；`dispatch_parallel` 并发启动所有切片，成功后一次性写入步骤，再逐个登记 watchdog；`continue_task` 在发送消息前追加步骤、登记 active 状态并计时。平台 `subagent/start` / `subagent/end` 事件只带持久化的 `info.parentSessionId`（durable direct creator）；插件以它定位直接父会话，需要 live Agent 时再通过 `ctx.agents.get` 取得，用于软提醒或回退中断。普通 `send_message` 唤醒一个已结束的子智能体时，如果没有现成 active，插件会找到它所属的未结束事情、追加一个沿用上次模式和预算的步骤，然后开始计时。`subagent/end` 先 `settle` 计时器，再按 `runKey` 写入终态、收尾文字和已有 watchdog 标记；因此一个子智能体的多次 activation 不会互相覆盖步骤。
+每次 activation 在台账里都有独立步骤和 `runKey`。`dispatch_task` 启动成功后写入步骤并调用 `watchdog.track`；`dispatch_parallel` 并发启动所有切片，成功后一次性写入步骤，再逐个登记 watchdog；`continue_task` 在发送消息前追加步骤、登记 active 状态并计时。平台 `subagent/start` / `subagent/end` 事件只带持久化的 `info.parentSessionId`（durable direct creator）；插件以它定位直接父会话，需要 live Agent 时再通过 `ctx.agents.get` 取得，用于软提醒或回退中断。在没有 active watchdog 时，兼容事件监听仍会找一个未结束事项里这个 `childId` 的终态步骤，追加一个沿用上次模式和预算的旧式步骤并计时；v0.10.0 起编排器不能调用原生 `send_message`，这条路径只作为兼容兜底，不再承担排期。`subagent/end` 先 `settle` 计时器，再按 `runKey` 写入终态、收尾文字和已有 watchdog 标记；没有 `runKey` 的兼容路径只匹配非终态步骤，不会把旧事项里已完成的步骤重新写一遍。
 
 软预算回调通过 live parent 的 `sendMessage` 发送一段 `[TIMEBOX]`，要求工人停止开新方向、只用已有证据按检查点收口并结束本轮。发送被接受时步骤标记 `soft-sent`，失败则标记 `soft-failed`；这不会取消硬预算。硬预算回调先尝试 `interruptByParent(childId, parentSessionId, 'continuable')`（组合提供时），缺失或抛错时回退到精确 live parent 的 `interrupt(childId, { kind: 'ancestor', agent: parent })`；两种路径都成功才标记 `hard-interrupted`，都失败标记 `hard-failed`。标记只表示请求被接受或失败，不伪造子智能体已停止；最终状态仍来自 `subagent/end`。`hard-failed` 时硬计时器已经消耗，列表明确要求主智能体立即确认并手动处理。
 
 计时器使用 `setTimeout` 并 `unref`，不阻止 Host 进程退出；插件 dispose 时清理。它们不持久化：插件重载、进程崩溃或 Host 重启会丢失仍在运行的 activation 计时。这是已记录的限制，不是完成信号；`list_tasks` 里的 `running` 步骤仍可能需要人工中断。
 
-`continue_task` 不替代 `send_message`：它只处理台账内、同一件事、同一个已归档子智能体的下一片工作。它要求上一片已经结束、当前没有 live watchdog，并要求新的 `mode` 和验收。运行中调用会拒绝；完成后调用会追加步骤而不是覆盖旧回报。主智能体仍可在证据不足时用 `review` 或 `verify` 单独派发，验证者不修改源码。
+`continue_task` 从 v0.10.0 起接管所有已有休眠工人的续做，不再限于同一件事或已归档在当前事项下的工人；具体规则见下节。它要求上一片已经结束、当前没有 live watchdog，并要求新的 `mode` 和验收。运行中调用会拒绝；完成后调用会追加步骤而不是覆盖旧回报。主智能体仍可在证据不足时用 `review` 或 `verify` 单独派发，验证者不修改源码。
+
+### 扁平事项、休眠接管与未登记兜底（v0.10.0）
+
+这一版修复的现场是：模型用原生 `send_message` 唤醒了从未归档在 R5/R6 下的 agent-11/agent-12，R5/R6 的步骤停在之前的只读调研或实现，面板却把“最后一条已登记步骤完成”显示成待验收；同时模型把大需求 R4 既建成总事项又把 2.2/2.3/3.1 建成独立事项，而插件原本没有层级可汇总。修复不引入父子关系，而是把事项收敛为扁平的、用户会独立验收的结果；R4 这种伞形分组不该再建成事项，内部实现和验证只作为对应需求事项的步骤。
+
+`continue_task` 是唯一的休眠唤醒入口。它先在指定未结束事项下写入 `running` 步骤并登记 watchdog，再调用平台 `subagents.sendMessage` 投递工单；投递失败会把刚记的步骤标为 `error` 并结算计时。查找目标工人的历史时扫描台账里所有事项的所有步骤：只要还有任一非终态步骤，或存在 live watchdog，或在进程内未登记表里有同一 `childId` 仍在运行的活动，就拒绝。目标没有历史时 `role` 必填，显示名退回 `childId`；有历史时沿用最近记录的名字并允许显式 `role` 覆盖。`list_tasks` 返回 `lastChildId` 并渲染「子会话ID」，让模型可以直接把名单和工人对上。
+
+在写台账之前还会调用平台 `subagents.listDescendants(rootSessionId)` 核对 `childId`：目标必须作为 `kind: 'child'`、`mode: 'continuable'` 的真实后代出现在目录里。若模型记错一位（例如把 `…35ac3` 写成 `…35ac5`）、把显示名当 ID 或传入 root id，工具直接拒绝：不写步骤、不启动计时、不发送，错误说明没有记录任何步骤，并给出编辑距离最近的真实 ID 及名字（如 `…35ac3 (agent-46)`）；若只是误传显示名也能按台账记录的名字找回对应 ID。目录里是 `one-shot`/`external` 或无法读取的诊断项也拒绝，并提示换一个休眠工人或用 `dispatch_task` 新派。平台目录查询本身不可用或抛错时保守跳过预检，仍由 `sendMessage` 的授权与恢复逻辑兜底；若目录里有该工人但恢复失败（会话损坏、存储丢失等），保留原有行为把这次投递记为 `error`，但错误文本附带“工单未被接受，换工人或新派”的行动提示。编排器 persona 与 `continue_task.childId` 描述也明确要求逐字复制 ID、绝不凭记忆重打；被拒绝后应重读 `list_tasks` 重试，而不是丢掉可复用的工人。这里的错误是给编排器模型自我纠正的工具返回值，不是让用户处理的技术故障。
+
+Orchestrator 的 scope 拒绝名单加入 `send_message`，这消灭了「短澄清或 `continue_task` 表达不了」这个口子；`continue_task` 已能接收任何休眠工人，不再有跨事项复用的例外。插件内部不使用模型可见的 `send_message` 工具，所以禁用不影响 watchdog 提醒、`continue_task` 投递或任何台账工具。
+
+兜底记录在插件进程内按 `parentSessionId + childId` 维护。`subagent/start` 没有 active watchdog、也不能按旧规则追加到某个未结束事项时，记为 `running`；对应 `subagent/end` 若找不到可安全写入的步骤，就把同一条记为 `ended` 并带上平台的 `stopReason`。`tasks.json` 不被写入假步骤，事项派生状态也不改变。`list_tasks` 返回顶层 `unfiled` 数组并在渲染末尾列出每个 childId，供编排器模型决定等待或 `continue_task` 接管。它**不进入面板快照，也不在用户界面显示**：原始 childId 和运行状态不能让用户归档或补回步骤，用户看到“可能不准”的提示也无事可做；这只是模型侧的异常诊断，不是把提示当修复，真正的保证来自上两节的入口封锁与接管覆盖。此表不持久化，插件重载后清空；这是与 watchdog 同类的运行时兜底，不是第二个台账。
 
 ### 并行批次（v0.9.0）
 
@@ -188,9 +207,9 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 - **闷在思考里**：六个子会话在思考途中被截断，其中五个最后一条消息只有 `reasoning` 块，没有任何工具调用或文字——这一步真的什么都没产出。六个里有两次还是 `low` 力度，所以降低思考力度不是解药。
 - **可见回答写了一半**：后来的子会话 `5791f522`（turn 1 / step 119）结束时已有 47 481 字符的思考，**并且**已经写出了 7 950 字符的可见报告——一份写到一半被掐断的回答。平台把已输出部分保留在工人的对话里，并提示可以发送“继续”。
 
-不管哪种，这一步都不是已交付的结果，`list_tasks` 都显示为**中断**，绝不会显示成**待验收**。恢复动作按交回了什么区分：优先用 `continue_task` 给同一个休眠工人一个最小续做，沿用上下文、追加步骤并重新计时；若这件事没有台账或只需短澄清，才用 `send_message`。若 `last` 显示已有部分输出，要求它从断点接着写而不是重写；若什么都没交回，就只要求一行最小回复（当前结论或唯一的下一个动作）。同一个工人连续两次被截断，就别再唤醒它，把剩余工作拆小重派。
+不管哪种，这一步都不是已交付的结果，`list_tasks` 都显示为**中断**，绝不会显示成**待验收**。恢复动作按交回了什么区分：用 `continue_task` 给同一个休眠工人一个最小续做，沿用上下文、追加步骤并重新计时；若它尚未归入任何事项，先为对应用户交付物开立事项，再用 `continue_task` 把它纳入该事项。若 `last` 显示已有部分输出，要求它从断点接着写而不是重写；若什么都没交回，就只要求一行最小回复（当前结论或唯一的下一个动作）。同一个工人连续两次被截断，就别再唤醒它，把剩余工作拆小重派。
 
-这个后果是有意设计的：事情永远不会自己变成已结束。`list_tasks` 让它停在**待验收**、**待你补充**或**中断**，编排器被明确告知该问你要信息、该验收，还是该恢复，而不是推断一个它无权宣布的完成。
+这个后果是有意设计的：事情永远不会自己变成已结束。`list_tasks` 让它停在**待验收**、**待你补充**或**中断**；编排器只在命中重大阻塞例外时进入待你补充，其余检查点自主继续或停在待验收。它被明确告知该继续、该在真正重大且无法安全默认时问你，还是该恢复，而不是推断一个它无权宣布的完成。
 
 ## 复用优于替换
 
@@ -209,19 +228,56 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 | `max-tokens` | 被输出预算截断；可能有保留的部分可见输出，也可能什么都没交回 | 用 `continue_task` 要最小续做：有部分输出就接着写，没有就要求一行最小回复；绝不称之为上下文耗尽 |
 | 自动压缩与溢出重试之后仍为 `error` | 真正的上下文失败 | 把剩余工作拆小重派 |
 
-编排器的 persona 共九条，顺序是：先开立事情；创建或复用前先 `recall_sessions` 与 `list_tasks`；把工单写成有模式、验收、预算的一片；范围不清时先做只读侦察；让 Host 计时而不是自己轮询；把每次完成当检查点并做语义决策（缺用户输入时用 `mark_task_needs_input`，否则留在待验收）；按形态恢复 `max-tokens`；只依据步骤终态诊断、不因上下文长或空闲换人；只有用户能结束事情。
+编排器的 persona 在九条之前先规定“开工前一次对齐意图，之后默认自主推进”：第一次派发前用一条简短消息复述理解到的结果与边界，并一次性问清所有会改变交付物、范围、硬约束、验收或不可逆选择的方向性问题，每题带推荐默认项和选错后果；需求本身已清楚时不问。方向明确或确认后，普通命名、风格、实现方式、可逆权衡和非阻塞疑问都由编排器按安全、可逆默认自行决定并写明假设，留到交付时统一说明，不打断也不等待确认。只有同时满足“已确认方向、证据和安全默认均无法解决”“继续猜会改变约定的用户可见结果、范围、硬约束或验收，或造成大量返工、不可逆/破坏性变更、超出授权的重大损失”才是重大阻塞例外：用 `ask_user_question` 一次给出选项、推荐与后果，并在对应检查点 `mark_task_needs_input`；独立事项继续推进。九条的顺序是：先开立事情；创建或复用前先 `recall_sessions` 与 `list_tasks`；把工单写成有模式、验收、预算的一片；范围不清时先做只读侦察；让 Host 计时而不是自己轮询；把每次完成当检查点并做语义决策（普通取舍自主决定，只有重大阻塞例外用 `mark_task_needs_input`，否则留在待验收）；按形态恢复 `max-tokens`；只依据步骤终态诊断、不因上下文长或空闲换人；只有用户能结束事情。
+
+## 轻量共享上下文与按需独立复核（v0.11.0）
+
+这一版的设计取向是**固定方向、边界和事实诚实，放开路径与方法，验证按风险和证据强弱使用**。它不是要每步填合同或强制审查；简单事项可以只 `open_task` 然后派工，和旧版一样轻。以下机制都是可选的放大器或安全网。
+
+### 共享简报：小而稳定，核心才升版
+
+`task.brief` 保存 `{ version, hash, previousHash, path, updatedAt, reason, core: { goal, boundaries, successSignals } }`。`update_brief` 只接受这三个核心字段的显式修改：省略保留，`boundaries`/`successSignals` 可以显式清空，`goal` 创建或修改后不能为空。内容与当前完全相同则不升版。核心改变时，先在 `briefs/<taskId>/vN.md` 以 `wx` 创建不可变文件（若崩溃留下未引用的旧编号则跳过，不覆盖），再用新哈希更新台账。`open_task` 的可选 `goal/boundaries/successSignals` 会直接创建 v1，避免多一次调用，但不要求任何事项都提供。
+
+简报文本只写稳定目的、硬边界、粗粒度成功信号，并明确“不是逐步作业指令”。版本文件不包含共享笔记，因此笔记变化不会制造新版本，也不会改写旧简报。
+
+### 共享笔记：追加、可取代，不要求审批
+
+`task.notes` 是小型追加式记录：`{ id: 'N1', kind: 'decision'|'fact'|'assumption'|'question', text, evidence, status: 'active'|'superseded', createdAt, by: 'lead', supersedes?, supersededBy?, supersededAt? }`。`record_task_note` 只追加；`supersedes` 将旧条目标为作废并记下新 id，不删除旧文本。`activeNotes` 只把未作废条目编译进新工单，旧决定不会借尸还魂。没有单独的正式审批状态：主智能体判断什么值得共享，工人只能在回报里提议，由主智能体决定记不记。`update_brief`、`record_task_note` 和 `verify_step` 会用 `subagents.rootOf(agent)` 校验调用者是编排根会话：工人不能直接改共享方向、记录已采纳事实或改 verdict。
+
+### 派发快照：让工人能重读它真正收到的东西
+
+`dispatch_task`、`dispatch_parallel`、`continue_task` 和 `verify_step` 在启动前先生成本次 `runKey`，读取当时简报与有效笔记，构造完整工单文本，并在 `runs/<runKey>/work-order.md` 尽力归档原文。普通工单在末尾附上【共享简报】【工单留档】，简洁渲染目标、边界、成功信号、有效笔记，以及冲突处理：“与本轮切片冲突时先完成明确范围并报告；有更强证据可提出修订”。笔记即使没有简报版本也会被渲染。
+
+步骤新增可选的 `briefVersion`、`briefHash`、`sharedNoteIds`、`workOrderPath`、`workOrderHash`。`run.json` 另外记录子会话、事项、模式、角色、力度、开始时间、简报版本/哈希、笔记 id 列表和工单 SHA-256。`list_tasks` 派生 `runningOnOldBrief` 与 `runningUnawareNotes`：前者数运行中步骤绑定的简报版本不是当前版，后者数它们的 `sharedNoteIds` 没覆盖当前全部有效笔记。笔记不升版，但快照不会自动改变；这两个警告让主智能体知道在途工人还没看到新信息，应该等它结束后在 `continue_task` 里明确告知差异，而不是假设它自动读到。已经完成的旧步骤保持它当时绑定的版本，不用新要求倒查。
+
+归档是旁路，不是派发成功的前提：目录或磁盘写入失败时去掉留档路径并继续启动；正常路径下先写工单再调用 `startActivation`，启动抛错时尽力在 `run.json` 留下 `start-failed`。未归档的旧步骤没有这些字段，不会补造。
+
+### 自动留档：工人的信息，宿主保管，仍只是自述
+
+`subagent/end` 命中活动的已登记运行时，宿主取 `info.lastAssistantMessage` 的完整文本块，写到 `runs/<runKey>/report.md`。最多保留 65 536 个字符；被截断时追加明确标记。`report.json` 记录 `kind`（普通工人 `worker-self-report`，独立复核 `reviewer-report`）、停止原因、记录时间、原字符数、是否截断与留档文本的 SHA-256；步骤得到 `reportPath/reportHash/reportChars/reportTruncated/reportedAt`。原来的 600 字 `summary` 和列表的短摘要继续用于扫读，不替代全文。普通工人的报告即使写了【复核结论】也不会被解析成审查结论——解析只对宿主自己启动的 `kind: 'verify'` 复核步骤启用。归档失败只返回空字段，不让监听器抛错影响平台完成通知。
+
+### `verify_step`：全新的审查者，咨询性的 verdict
+
+这是按需资源，不是自动阶段。调用指定事项，可指定目标 `childId`（取其最近的已完成工作步骤）或默认取该事项最近一个已完成且不是复核的步骤。事项还有运行中步骤时拒绝，避免审查一个还在变的结果。目标必须有 `workOrderPath` 及其可读原文；旧步骤没有归档工单则拒绝并说明，不凭空编造义务。`effort` 默认 `high`（若配置可选值没有 `high` 则取列表最后一个），软硬预算默认验证模式 12/20 分钟，可覆盖。复核总是通过平台启动一个**新的** `standard` 子会话，创建者仍是编排根；它不用 `continue_task` 唤醒实施者，也不继承实施者上下文。
+
+复核提示词内嵌目标当时的工单原文，给出实施者自述的留档位置与摘要并明确“只是待核查主张”，列出被检角色/模式/运行标识，可带 `focus` 但不限制其它发现。它要求只读、不修源码或测试、不执行 git 写、不改共享台账；允许读取和必要的只读检查/定向测试/复现，按当时工单验收判断，不用后来要求倒查。输出首行必须是三个标记之一，后面跟结论、实际证据、未确认与风险。它本身是普通的 `mode: 'verify'` 步骤，带 `kind: 'verify'`、`verifiesRunKey`、`targetChildId`；走同一套 watchdog 和完成事件。
+
+复核者结束时，只有 `stopReason === 'completed'` 且**第一个非空行**恰好是指定标记（允许整行 Markdown 强调包裹）才解析：`通过` → `passed`，`不通过` → `failed`，`证据不足` → `inconclusive`；标记前有别的正文、标记后还有标点/解释、没写标记或复核本身被截断/中止都一律 `inconclusive`，并给出原因，不把半份“通过”或正文里顺带提到标记当通过。复核步骤记录 `verdict` 和 `verdictLabel`，完整报告同样归档为独立的复核者报告。目标步骤维护 `verifications` 数组追加历次 `{ state, label, method: 'fresh-read-only-reviewer', at, byRunKey, byChildId, byName, reportPath, reportHash }`，`verification` 指向最新一条。各版本记录不覆盖旧失败。
+
+`list_tasks` 派生 `lastKind`、`lastVerificationState/Label/By/ReportPath/At` 和 `lastVerificationApplies`（最近一次复核是否针对最近一个工作步骤）。通过时明确提示“这是审查者依据证据的判断，不是宿主亲自执行全部测试的证明”；失败时提示不要把该步当已验证或直接交付，可把失败项和报告路径交回原工人定点修复，或判断口径是否本身有误；不确定时补证或复查。若之后又做了新工作，旧复核仍保留但 `applies=false`，不得替新改动背书。标记、状态和检查都不会调用 `mark_task_done`；复核失败/不确定也不会自动改步骤、自动续做或制造循环。`displayState` 与面板快照保持原规则：最后一步 `completed` 仍可能被归入“待验收”，但 `list_tasks` 会在复核未通过时用显式警告说明这只是最后运行的复核者结束了，不代表交付已验证。真正的自动测试 runner、文件系统强制只读隔离与签名信任根不在这一版内；这里的可信度来自隔离上下文、可核对原文、清晰标注“咨询判断”和不把通过当作用户接受。
 
 ## 每个会话一个目录
 
-`<workspace>/.dsh-orchestrator/<session>/sessions.json` 与 `tasks.json`。
+`<workspace>/.dsh-orchestrator/<session>/` 下的 `sessions.json`、`tasks.json`、`briefs/<taskId>/vN.md` 与 `runs/<runKey>/{work-order.md,run.json,report.md,report.json}`。`tasks.json` 用同目录临时文件加原子重命名写入，对 Windows 上刚写入/索引器占用造成的短暂 `EPERM/EACCES/EBUSY` 做有界退避重试；简报版本不可覆盖；运行留档是大文件旁路，不装入面板快照。旧台账缺少新字段时按缺省读取，不追溯补造。
 
 工作区级单文件是第一版形态，它在两处都失败了：智能体只能在自己树内寻址，所以别的会话的条目命名的是不可达的东西；而一件事属于开启它的对话——“R2”意味着**这段**对话被交代做的第二件事。旧的工作区级文档保留在原处，它的按会话分桶在第一次读取时迁移。
 
 ## 已验证
 
-- Host 目录注册了九个工具；安装后插件摘要报告 `failed: 0`。`dispatch_parallel`、`continue_task`、预算参数与 v0.8.0 的待补充状态在 `npm test` 中覆盖。
+- 下列真实桌面会话、预设列表和工具面实测属于 v0.10.0 及以前。v0.11.0 未重启正在运行的桌面 Host；插件管理器读取本地符号链接新清单后报告 `version: 0.11.0`、`application: restart-required`（`restartReason: unmanaged-plugin`、`changed: false`），所以不能把本轮当作现有会话已经加载新工具。v0.11.0 的验证范围是模块语法、真实 Host API 的只读契约核对、YAML 解析与隔离 Node 回归。
+- v0.10.0 时 Host 目录注册了九个工具；安装后插件摘要报告 `failed: 0`。`dispatch_parallel`、`continue_task`、预算参数与 v0.8.0 的待补充状态在 `npm test` 中覆盖。
 - 预设行出现在预设列表中，与内置预设并列。
-- 同一份预设内容实测为 9 个工具，没有 `read` / `grep` / `glob` / shell / `connector_*` / `mcp__wincu__*` / MCP 资源工具。
+- v0.10.0 时同一份预设内容实测为 9 个工具，没有 `read` / `grep` / `glob` / shell / `connector_*` / `mcp__wincu__*` / MCP 资源工具；v0.11.0 的隔离回归核对 Host 注册 12 个名字及作用域拒绝名单仍排除原生 `send_message` 等，重启后的真实预设点数尚未重做。
 - `dispatch_task` 从一个自身没有任何工具的会话调用，也给了子会话 `standard`；必填的 `effort` 实测落到子会话（`low` 记录为 `low`，会话本身仍是 `max`；`medium` 被 profile 映射为 `high`）。
 - 登记表往返与作用域：`remember_session` 把条目写进编排会话自己目录下的文件，`recall_sessions` 在那里读回；旧工作区级文件里的条目在首次读取时迁入了新目录。
 - 事情生命周期：`open_task` 返回 `R1`；带 `task: R1` 的派发被列在“进行中”并带一个运行中的步骤；子会话结束后 `list_tasks` 显示“待验收”，并带上从 `subagent/end` 取得的收尾文字——事情本身仍未结束，这正是设计意图。
@@ -235,6 +291,8 @@ Host 只在 `webServer` 可用时，以 `auth: 'required'` 注册 `/dsh-session-
 - v0.8.2 Host 回归（`npm test`）新增：`open_task` 拒绝标题开头的 `R33：` / `R33:` 前缀且不消耗 `nextId`；旧标题前缀在 `list_tasks`、继续工单和面板快照中仍被隐藏，真实编号以 `task.id` 为准。
 - v0.9.0 Host 回归（`npm test`）新增：`dispatch_parallel` 一次启动 2–4 个切片，成功者共享 `batchId` 并各自写 `scope`；少于 2 片、缺少 scope、`commit` 切片、两个写者声明同一 scope 时在启动前拒绝；并行 prompt 包含批次位置、范围纪律和冲突停止条件；两个子会话都结束后，事情才从进行中进入待验收；面板快照带出 `batchId` 与 `scope`。
 - v0.9.1 Host 回归（`npm test`）新增：`task.batches` 持久化轻量批次记录（`count`、启动失败、`createdAt`）；批内先失败、最后完成时仍为**中断**；`list_tasks` 带出 `lastBatchState`、完成/运行/失败计数、成员和启动失败；全部启动失败也留有批次记录。隔离 UI harness 验证失败批次提示的渲染。
+- v0.10.0 Host 回归（`npm test`）新增：作用域预设拒绝 `send_message`，同时保留 `continue_task` 并继续按实时目录拒绝 `mcp__wincu__*`、`connector_*`；`continue_task` 可接管另一事项用过的休眠工人，也可在显式给出 `role` 时接管从未登记过的工人；先写 `running` 步骤再发送，发送失败仍记为 `error`；工人仍在其他事项运行、有未登记活动在运行、或没有历史且缺 `role` 时拒绝且不发送、不写步骤；`subagent/start` 无法归属时进入 `unfiled`，结束后更新为 `ended` 和 `stopReason`，`list_tasks` 带给编排器而面板快照不暴露。`continue_task` 的目录预检用错尾号 `…35ac5` 对真实登记工人 `…35ac3 (agent-46)` 验证：工具在写台账前拒绝，错误包含真实候选、未发送消息、未新增步骤、未创建计时器；真实的从未登记但存在于目录的工人仍可接管。原有预算、中断、待补充和中文/英文隔离 UI harness 保持通过。未做真实桌面点按或真实台账修改。
+- v0.11.0 Host 回归（`npm test`，`tests/brief-evidence.test.mjs`）新增：可选简报 `open_task` / `update_brief`、核心修订生成 v2 且 v1 字节不变、同内容不升版、追加笔记不升版、`supersedes` 保留历史并排除旧条，也覆盖只有共享笔记尚未创建简报的首轮派发；步骤绑定简报版本与笔记 id 快照，在途运行在简报或笔记变化后由 `list_tasks` 提示未看到新信息，下一轮 `continue_task` 才带上新版与有效笔记；只读复核者不绑定会继续演变的工作简报/笔记，普通过程笔记不会把它误计为未同步工人；派发原文与完整自述（超过 600 字摘要上限）落盘、哈希与元数据一致，普通工人伪造结论标记不会成为 verdict，复核者报告单独标为 `reviewer-report`；归档路径被文件阻断时派发、完成事件仍工作且列表提示没有报告留档；`verify_step` 用全新子会话并携带目标工单原文与自述路径，通过 / 不通过 / 正文顺带提到标记 / 复核自身被截断分别得到 passed / failed / inconclusive / inconclusive，旧 verdict 保留，后续改动令 `lastVerificationApplies=false`，任何 verdict 都不改 `task.state`；复核任务仍在运行、缺少归档或旧台账步骤没有归档工单时拒绝且不启动子会话；三个新写入口拒绝非编排根调用，`rootOf` 抛错时 fail closed 且不改台账。原有面板、watchdog、并行、续做与预算测试保持通过，测试均在临时目录与假平台服务上运行。另用 `cordis_inspect` 只读核对真实安装的 `subagents.rootOf(caller): Agent` 为同步返回 live root、不可用时抛错，实现按该契约关闭失败放行；没有对真实台账调用新工具。
 - v0.7.0 Host 回归（`npm test`）覆盖：模式/验收必填与预算倒置拒绝；调查工单的只读规则、检查点与 6/10 预算；软预算 `[TIMEBOX]` 与 `soft-sent`；硬预算在 `interruptByParent` 可用时使用它、否则回退 live parent 的 `interrupt`，并写 `hard-interrupted`；`continue_task` 追加步骤、使用 12/20 预算并拒绝运行中；普通 `send_message` 唤醒追加并计时；较早 `aborted` 后重试 `completed` 回到待验收。测试使用注入的假 timer 和临时台账，不接触真实记录。
 - 面板的预算标签与软预算检查点提示使用隔离 React/JSDOM 渲染检查；没有点按真实桌面面板。
 

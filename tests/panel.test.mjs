@@ -70,7 +70,7 @@ plugin.apply(ctx, {})
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/dsh-session-orchestrator/api')
 assert.equal(routes[0].auth, 'required')
-assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
+assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'record_task_note', 'remember_session', 'update_brief', 'verify_step'])
 
 async function call(method, endpoint, options = {}) {
   const headers = Object.assign({ host: '127.0.0.1:54203' }, options.noHeader ? {} : { 'x-dsh-orchestrator-panel': '1' }, options.headers || {})

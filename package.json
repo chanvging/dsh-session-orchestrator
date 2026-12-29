@@ -1,11 +1,11 @@
 {
   "name": "@chanvging/dsh-session-orchestrator",
-  "version": "0.9.1",
-  "description": "Adds an Orchestrator agent preset and tools: a session that delegates work to subagents instead of doing it, tracks the matters you asked for, and never marks one finished unless you say so.",
+  "version": "0.11.0",
+  "description": "Adds an Orchestrator agent preset and tools: it delegates bounded work to subagents, keeps optional shared direction and notes, archives work orders and self-reports, summons independent review on demand, and never marks a matter finished unless you say so.",
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/panel.test.mjs && node tests/watchdog.test.mjs"
+    "test": "node tests/panel.test.mjs && node tests/watchdog.test.mjs && node tests/brief-evidence.test.mjs"
   },
   "exports": {
     ".": "./index.js",

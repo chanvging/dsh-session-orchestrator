@@ -18,11 +18,18 @@ const interrupts = []
 let lastActivation = null
 let activationSerial = 0
 let failActivations = 0
+const seeds = [
+  ['dormant-worker', 'agent-dormant'],
+  ['orphan-worker', 'agent-orphan'],
+  ['17987e02-32ad-416f-b284-dfd5cdf35ac3', 'agent-46'],
+]
+const catalog = new Map(seeds.map(([id, name]) => [id, { kind: 'child', id, mode: 'continuable', name, activity: 'inactive' }]))
 
 const service = {
   rootOf(value) { return value },
   getProvider(name) { return name === 'spawn' ? { name: 'spawn' } : undefined },
   resolveMaxDepth() { return 3 },
+  async listDescendants() { return [...catalog.values()].map((row) => ({ ...row })) },
   async startActivation(request) {
     if (failActivations > 0) {
       failActivations -= 1
@@ -30,7 +37,10 @@ const service = {
     }
     lastActivation = request
     activationSerial += 1
-    return { childId: `child-${activationSerial}`, name: `agent-${activationSerial}` }
+    const childId = `child-${activationSerial}`
+    const name = `agent-${activationSerial}`
+    catalog.set(childId, { kind: 'child', id: childId, mode: 'continuable', name, activity: 'running' })
+    return { childId, name }
   },
   async sendMessage(sender, targetId, content) {
     messages.push({ sender, targetId, text: content.map((block) => block.text).join('\n') })
@@ -39,6 +49,7 @@ const service = {
     interrupts.push({ targetId, kind: authority.kind, parent: authority.agent?.id })
   },
 }
+const deliverMessage = service.sendMessage
 
 const ctx = {
   tools: {
@@ -91,8 +102,27 @@ const fire = async (id) => {
 const pendingDelays = () => [...timers.values()].map((timer) => timer.delay).sort((a, b) => a - b)
 
 try {
+  const deniedForScope = []
+  plugin.apply({
+    tools: {
+      getAll() {
+        return [{ name: 'send_message' }, { name: 'continue_task' }, { name: 'mcp__wincu__future_tool' }, { name: 'connector_future' }]
+      },
+      restrict(options) {
+        deniedForScope.push(options.deny)
+        return () => {}
+      },
+    },
+    effect(fn) { fn() },
+  }, { role: 'scope' })
+  assert.equal(deniedForScope.length, 1)
+  for (const denied of ['send_message', 'wait_agent', 'mcp__wincu__future_tool', 'connector_future']) {
+    assert.ok(deniedForScope[0].includes(denied), `scope must deny ${denied}`)
+  }
+  assert.equal(deniedForScope[0].includes('continue_task'), false)
+
   plugin.apply(ctx, {})
-  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'remember_session'])
+  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'record_task_note', 'remember_session', 'update_brief', 'verify_step'])
 
   const opened = await tools.get('open_task').execute({ title: '有界调查' }, { agent })
   assert.equal(opened.id, 'R1')
@@ -282,6 +312,7 @@ try {
   assert.equal(doc.tasks[0].steps[3].state, 'error')
   assert.match(doc.tasks[0].steps[3].summary, /续做投递失败：inbox offline/)
   assert.equal(timers.size, 0)
+  service.sendMessage = deliverMessage
 
   const preferred = []
   service.interruptByParent = (childId, parentSessionId, mode) => {
@@ -301,6 +332,159 @@ try {
   assert.equal(doc.tasks[1].steps[0].watchdog, 'hard-interrupted')
   listeners['subagent/end']({ id: 'child-2', parentSessionId: owner, stopReason: 'aborted', lastAssistantMessage: [] })
   assert.equal(timers.size, 0)
+
+  const adoptedTask = await tools.get('open_task').execute({ title: '接管休眠工人' }, { agent })
+  assert.equal(adoptedTask.id, 'R3')
+  const messagesBeforeAdoption = messages.length
+  const adopted = await tools.get('continue_task').execute(
+    {
+      task: adoptedTask.id,
+      childId: 'child-1',
+      role: '独立复核',
+      mode: 'verify',
+      request: '复核已经完成的两轮调查',
+      acceptance: '给出可核对的复核结论',
+    },
+    { agent },
+  )
+  assert.equal(adopted.task, adoptedTask.id)
+  assert.equal(adopted.displayName, 'agent-1')
+  assert.equal(messages.length, messagesBeforeAdoption + 1)
+  assert.equal(messages.at(-1).targetId, 'child-1')
+  assert.match(messages.at(-1).text, /【续做】R3 接管休眠工人/)
+  assert.match(messages.at(-1).text, /【角色】独立复核/)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  const adoptedRow = doc.tasks.find((task) => task.id === adoptedTask.id)
+  assert.equal(adoptedRow.steps.length, 1)
+  assert.equal(adoptedRow.steps[0].childId, 'child-1')
+  assert.equal(adoptedRow.steps[0].name, 'agent-1')
+  assert.equal(adoptedRow.steps[0].role, '独立复核')
+  assert.equal(adoptedRow.steps[0].mode, 'verify')
+  assert.equal(adoptedRow.steps[0].state, 'running')
+  assert.equal(doc.tasks.find((task) => task.id === 'R1').steps.length, 4)
+  assert.equal(timers.size, 2)
+  await assert.rejects(
+    tools.get('continue_task').execute(
+      {
+        task: opened2.id,
+        childId: 'child-1',
+        role: '重复占用',
+        mode: 'verify',
+        request: '不应启动',
+        acceptance: '不应启动',
+      },
+      { agent },
+    ),
+    /still running under task R3/,
+  )
+  assert.equal(messages.length, messagesBeforeAdoption + 1)
+  listeners['subagent/start']({ id: 'child-1', parentSessionId: owner })
+  listeners['subagent/end']({ id: 'child-1', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '复核通过。' }] })
+  assert.equal(timers.size, 0)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks.find((task) => task.id === adoptedTask.id).steps[0].state, 'completed')
+  assert.equal(doc.tasks.find((task) => task.id === adoptedTask.id).steps[0].summary, '复核通过。')
+  const adoptedList = await tools.get('list_tasks').execute({}, { agent })
+  assert.equal(adoptedList.tasks.find((task) => task.id === adoptedTask.id).state, 'awaiting-acceptance')
+  assert.equal(adoptedList.tasks.find((task) => task.id === adoptedTask.id).lastChildId, 'child-1')
+  assert.match(tools.get('list_tasks').output.render({}, adoptedList)[0].text, /子会话ID：child-1/)
+  assert.equal(adoptedList.unfiled.length, 0)
+
+  const typoId = '17987e02-32ad-416f-b284-dfd5cdf35ac5'
+  const realId = '17987e02-32ad-416f-b284-dfd5cdf35ac3'
+  await assert.rejects(
+    tools.get('continue_task').execute(
+      {
+        task: adoptedTask.id,
+        childId: typoId,
+        role: '复核',
+        mode: 'review',
+        request: '用错一个字符的工人 ID 不应投递',
+        acceptance: '不应启动',
+      },
+      { agent },
+    ),
+    (error) => {
+      assert.match(error.message, /is not a worker in this session's subagent tree/)
+      assert.match(error.message, /no step or timer was recorded/)
+      assert.ok(error.message.includes(realId), 'error suggests the exact existing childId')
+      assert.match(error.message, /agent-46/)
+      return true
+    },
+  )
+  assert.equal(messages.length, messagesBeforeAdoption + 1)
+  assert.equal(timers.size, 0)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks.find((task) => task.id === adoptedTask.id).steps.length, 1)
+  assert.equal(doc.tasks.find((task) => task.id === adoptedTask.id).steps[0].state, 'completed')
+
+  const freshTask = await tools.get('open_task').execute({ title: '把未归档工人纳入事项' }, { agent })
+  assert.equal(freshTask.id, 'R4')
+  const messagesBeforeFresh = messages.length
+  await assert.rejects(
+    tools.get('continue_task').execute(
+      {
+        task: freshTask.id,
+        childId: 'dormant-worker',
+        mode: 'implement',
+        request: '没有角色时不应接管',
+        acceptance: '不应启动',
+      },
+      { agent },
+    ),
+    /role.*required/,
+  )
+  assert.equal(messages.length, messagesBeforeFresh)
+  assert.equal(timers.size, 0)
+  const fresh = await tools.get('continue_task').execute(
+    {
+      task: freshTask.id,
+      childId: 'dormant-worker',
+      role: '实现',
+      mode: 'implement',
+      request: '完成一个从未登记过的小片',
+      acceptance: '改动可验证',
+    },
+    { agent },
+  )
+  assert.equal(fresh.displayName, 'dormant-worker')
+  assert.equal(fresh.role, '实现')
+  assert.equal(messages.length, messagesBeforeFresh + 1)
+  assert.equal(messages.at(-1).targetId, 'dormant-worker')
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  const freshRow = doc.tasks.find((task) => task.id === freshTask.id)
+  assert.equal(freshRow.steps.length, 1)
+  assert.equal(freshRow.steps[0].name, 'dormant-worker')
+  assert.equal(freshRow.steps[0].role, '实现')
+  assert.equal(freshRow.steps[0].state, 'running')
+  assert.equal(timers.size, 2)
+
+  listeners['subagent/start']({ id: 'orphan-worker', parentSessionId: owner })
+  let orphanList = await tools.get('list_tasks').execute({}, { agent })
+  assert.deepEqual(orphanList.unfiled.map((entry) => [entry.childId, entry.state]), [['orphan-worker', 'running']])
+  assert.match(tools.get('list_tasks').output.render({}, orphanList)[0].text, /未登记的活动[\s\S]*orphan-worker[\s\S]*运行中/)
+  await assert.rejects(
+    tools.get('continue_task').execute(
+      {
+        task: freshTask.id,
+        childId: 'orphan-worker',
+        role: '接管',
+        mode: 'verify',
+        request: '运行中不能重复派发',
+        acceptance: '不应启动',
+      },
+      { agent },
+    ),
+    /unrecorded run still in progress/,
+  )
+  listeners['subagent/end']({ id: 'orphan-worker', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '完成了，但没有归入事项。' }] })
+  orphanList = await tools.get('list_tasks').execute({}, { agent })
+  assert.deepEqual(orphanList.unfiled.map((entry) => [entry.childId, entry.state, entry.stopReason]), [['orphan-worker', 'ended', 'completed']])
+  assert.match(tools.get('list_tasks').output.render({}, orphanList)[0].text, /未登记的活动[\s\S]*orphan-worker[\s\S]*已结束（completed）/)
+  listeners['subagent/end']({ id: 'dormant-worker', parentSessionId: owner, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: '新纳入的步骤已完成。' }] })
+  assert.equal(timers.size, 0)
+  doc = JSON.parse(readFileSync(join(cwd, '.dsh-orchestrator', owner, 'tasks.json'), 'utf8'))
+  assert.equal(doc.tasks.find((task) => task.id === freshTask.id).steps[0].state, 'completed')
 
   const opened3 = await tools.get('open_task').execute({ title: '并行修复' }, { agent })
   await assert.rejects(
