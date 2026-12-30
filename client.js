@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
     const API_BASE = 'dsh-session-orchestrator/api'
     const POLL_INTERVAL = 1000
     const UNDO_WINDOW_MS = 15000
+    const TERMINAL_STEP_STATES = new Set(['completed', 'aborted', 'error', 'max-tokens', 'refusal'])
 
     const STRINGS = {
       zh: {
@@ -86,6 +87,31 @@ window.__ModuleLoader__.load({
         durHourMin: '{n} 小时 {m} 分钟',
         durDay: '{n} 天',
         condition: '完成条件：{text}',
+        deliveryTitle: '交付说明',
+        deliveryBy: '主智能体整理',
+        deliveryUsage: '用法 / 查看',
+        deliveryCaveats: '注意',
+        deliveryStale: '已过时的交付说明',
+        deliveryStaleHint: '之后又有新的工作；以下内容只针对上一次交付，不代表最新结果。',
+        deliveryMissing: '尚未整理总体交付说明',
+        deliveryFallbackLabel: '最后一步自述（原文，不是总体结论）',
+        deliveryFallbackEmpty: '最后一步没有留下可见自述。',
+        deliveryNoneDone: '这件事没有记录交付说明；可展开执行过程查看原始回报。',
+        detailsOpen: '查看 {n} 个执行步骤与证据',
+        detailsClose: '收起执行过程与证据',
+        progressRunning: '正在执行 {running} 项 · {settled}/{total} 步已结束',
+        progressIdle: '已记录 {total} 个步骤',
+        reviewPassed: '独立复核：通过',
+        reviewPassedNote: '审查者的参考判断，不是宿主验证或用户验收。',
+        reviewFailed: '独立复核：不通过',
+        reviewFailedHint: '请先核对复核意见，再决定是否验收。',
+        reviewInconclusive: '独立复核：证据不足',
+        reviewInconclusiveHint: '没有形成确定结论，请核对证据后再决定是否验收。',
+        reviewOther: '独立复核：未通过',
+        reviewOtherHint: '复核状态需要核对，请不要直接当作已验证。',
+        reportMissing: '最近一步缺少报告留档，不能当作已验证。',
+        needsInputTitle: '需要你补充',
+        needsInputAfter: '补充后才会继续推进；这件事目前还没有待验收。',
       },
       en: {
         title: 'Delegated work',
@@ -161,6 +187,31 @@ window.__ModuleLoader__.load({
         durHourMin: '{n} hr {m} min',
         durDay: '{n} d',
         condition: 'Done when: {text}',
+        deliveryTitle: 'Delivery summary',
+        deliveryBy: 'Synthesized by the lead agent',
+        deliveryUsage: 'How to use / view',
+        deliveryCaveats: 'Keep in mind',
+        deliveryStale: 'Outdated delivery summary',
+        deliveryStaleHint: 'More work happened afterwards. This describes only the previous delivery, not the latest result.',
+        deliveryMissing: 'No overall delivery summary yet',
+        deliveryFallbackLabel: 'Last step’s self-report (raw text, not an overall conclusion)',
+        deliveryFallbackEmpty: 'The last step left no visible self-report.',
+        deliveryNoneDone: 'No delivery summary was recorded for this matter. Expand the process to view the original reports.',
+        detailsOpen: 'View {n} execution steps and evidence',
+        detailsClose: 'Hide process and evidence',
+        progressRunning: '{running} running · {settled}/{total} steps settled',
+        progressIdle: '{total} steps recorded',
+        reviewPassed: 'Independent review: passed',
+        reviewPassedNote: 'Reviewer’s advisory judgement, not Host verification or user acceptance.',
+        reviewFailed: 'Independent review: failed',
+        reviewFailedHint: 'Read the reviewer’s findings before deciding whether to accept.',
+        reviewInconclusive: 'Independent review: inconclusive',
+        reviewInconclusiveHint: 'No definite conclusion was reached. Check the evidence before accepting.',
+        reviewOther: 'Independent review: not passed',
+        reviewOtherHint: 'Check the review status; do not treat this as verified.',
+        reportMissing: 'The latest step has no archived report and cannot be treated as verified.',
+        needsInputTitle: 'Your input is needed',
+        needsInputAfter: 'Work can continue after you answer. This matter is not awaiting acceptance yet.',
       },
     }
 
@@ -330,7 +381,7 @@ window.__ModuleLoader__.load({
 .dso-shell[data-attention="true"] .dso-header{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 7%,var(--dsw-alias-bg-layer-1))}
 .dso-header:hover{background:var(--dsw-alias-bg-layer-2)}
 .dso-shell[data-open="true"] .dso-header{border-top:1px solid var(--dsw-alias-border-l1)}
-.dso-header:focus-visible,.dso-done-toggle:focus-visible,.dso-step-head.is-clickable:focus-visible,.dso-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
+.dso-header:focus-visible,.dso-done-toggle:focus-visible,.dso-details-toggle:focus-visible,.dso-step-head.is-clickable:focus-visible,.dso-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
 .dso-heading{display:inline-flex;align-items:center;gap:7px;min-width:0;color:var(--dsw-alias-label-primary);font-weight:600;font-size:13px;line-height:20px;letter-spacing:.01em;white-space:nowrap}
 .dso-heading-icon{flex:none;color:var(--dsw-alias-label-secondary)}
 .dso-stats{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px 8px;flex:1 1 auto;min-width:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
@@ -362,6 +413,48 @@ window.__ModuleLoader__.load({
 .dso-id{flex:none;margin-top:1px;padding:0 5px;border-radius:5px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:18px;font-weight:600;letter-spacing:0}
 .dso-task-title{margin:0;min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:20px;font-weight:600;letter-spacing:.005em;overflow-wrap:anywhere}
 .dso-condition{margin:4px 0 0 0;padding-left:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dso-delivery{display:flex;flex-direction:column;gap:5px;min-width:0;margin-top:9px;padding:9px 10px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 22%,var(--dsw-alias-border-l1));border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 3.5%,var(--dsw-alias-bg-layer-1))}
+.dso-delivery-head{display:flex;align-items:center;flex-wrap:wrap;gap:3px 7px;min-width:0}
+.dso-delivery-label{color:var(--dsw-alias-brand-primary);font-size:11px;line-height:17px;font-weight:700;letter-spacing:.04em}
+.dso-delivery-by{color:var(--dsw-alias-label-secondary);font-size:11px;line-height:17px}
+.dso-delivery-outcome{color:var(--dsw-alias-label-primary);font-size:13.5px;line-height:1.65;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
+.dso-delivery-row{display:grid;grid-template-columns:minmax(60px,max-content) minmax(0,1fr);gap:7px;align-items:start;min-width:0;font-size:12px;line-height:1.6}
+.dso-delivery-key{color:var(--dsw-alias-label-secondary);font-weight:600;white-space:nowrap}
+.dso-delivery-val{min-width:0;color:var(--dsw-alias-label-primary);white-space:pre-wrap;overflow-wrap:anywhere}
+.dso-delivery-row.is-caveats .dso-delivery-val{color:var(--dsw-alias-state-warn-primary)}
+.dso-delivery.is-stale{border-style:dashed;border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
+.dso-delivery.is-stale .dso-delivery-label{color:var(--dsw-alias-state-warn-primary)}
+.dso-delivery.is-stale .dso-delivery-outcome{color:var(--dsw-alias-label-secondary);font-weight:500}
+.dso-delivery-hint{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.dso-fallback{display:flex;flex-direction:column;gap:3px;min-width:0;margin-top:9px;padding:8px 10px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 55%,transparent)}
+.dso-fallback-title{color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px;font-weight:600}
+.dso-fallback-label{color:var(--dsw-alias-label-secondary);font-size:11px;line-height:17px}
+.dso-fallback-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-wrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.dso-fallback-text.is-empty{color:var(--dsw-alias-state-warn-primary)}
+.dso-fallback.is-quiet{display:block;margin-top:6px;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
+.dso-alert{display:flex;align-items:flex-start;gap:7px;min-width:0;margin-top:7px;padding:6px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dso-alert>svg{flex:none;margin-top:2px}
+.dso-alert-body{min-width:0}
+.dso-alert strong{margin-right:5px;font-weight:600}
+.dso-alert.is-error{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 30%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 6%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-primary)}
+.dso-alert.is-error>svg,.dso-alert.is-error strong{color:var(--dsw-alias-state-error-primary)}
+.dso-alert.is-warning{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 32%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 6.5%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-primary)}
+.dso-alert.is-warning>svg{color:var(--dsw-alias-state-warn-primary)}
+.dso-review{display:flex;align-items:flex-start;gap:6px;margin-top:7px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dso-review>svg{flex:none;margin-top:2px}
+.dso-review strong{margin-right:5px;color:var(--dsw-alias-label-primary);font-weight:600}
+.dso-blocker{display:flex;flex-direction:column;gap:3px;min-width:0;margin-top:9px;padding:9px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 32%,var(--dsw-alias-border-l1));border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 5%,var(--dsw-alias-bg-layer-1))}
+.dso-blocker-head{display:flex;align-items:center;gap:6px;color:var(--dsw-alias-brand-primary);font-size:12px;line-height:18px;font-weight:700}
+.dso-blocker-head svg{flex:none}
+.dso-blocker-note{color:var(--dsw-alias-label-primary);font-size:13.5px;line-height:1.65;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
+.dso-blocker-hint{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
+.dso-progress{margin-top:8px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.dso-details-toggle{display:inline-flex;align-items:center;align-self:flex-start;gap:5px;min-height:26px;margin:8px 0 0;padding:2px 8px 2px 3px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;font-weight:600;text-align:left;cursor:pointer}
+.dso-details-toggle:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
+.dso-details-caret{display:inline-flex;flex:none;transform:rotate(180deg);transition:transform 140ms ease}
+.dso-details-caret.is-open{transform:rotate(0deg)}
+.dso-details-panel{display:flex;flex-direction:column;min-width:0;margin-top:2px;padding:4px 8px 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2) 60%,transparent)}
+.dso-details-panel .dso-steps{margin-top:1px}
 .dso-steps{display:flex;flex-direction:column;gap:1px;margin-top:7px;min-width:0}
 .dso-step{min-width:0}
 .dso-step-head{display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;width:100%;min-height:24px;margin:0;padding:2px 4px 2px 1px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left}
@@ -419,7 +512,7 @@ window.__ModuleLoader__.load({
 .dso-offline svg{flex:none;color:var(--dsw-alias-state-warn-primary)}
 .dso-spin{display:inline-block;width:11px;height:11px;flex:none;border:1.6px solid currentColor;border-right-color:transparent;border-radius:50%;animation:dso-rotate 900ms linear infinite}
 @keyframes dso-rotate{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.dso-spin{animation:none;border-right-color:currentColor;opacity:.65}.dso-chevron,.dso-step-caret,.dso-done-caret,.dso-btn{transition:none}}
+@media (prefers-reduced-motion:reduce){.dso-spin{animation:none;border-right-color:currentColor;opacity:.65}.dso-chevron,.dso-details-caret,.dso-step-caret,.dso-done-caret,.dso-btn{transition:none}}
 `
 
     function StepRow(props) {
@@ -465,6 +558,43 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function DeliveryBlock(props) {
+      const delivery = props.delivery
+      const t = props.t
+      if (delivery === null || typeof delivery !== 'object') return null
+      const state = String(delivery.state || 'none')
+      if (state !== 'current' && state !== 'stale') return null
+      const stale = state === 'stale'
+      const clean = (value) => String(value || '').replace(/\r\n?/g, '\n').trim()
+      const outcome = clean(delivery.outcome)
+      if (outcome.length === 0) return null
+      const usage = clean(delivery.usage)
+      const caveats = clean(delivery.caveats)
+      return h('section', {
+        className: 'dso-delivery' + (stale ? ' is-stale' : ''),
+        'aria-label': t(stale ? 'deliveryStale' : 'deliveryTitle'),
+      },
+        h('div', { className: 'dso-delivery-head' },
+          h('span', { className: 'dso-delivery-label' }, t(stale ? 'deliveryStale' : 'deliveryTitle')),
+          stale ? null : h('span', { className: 'dso-delivery-by' }, t('deliveryBy')),
+        ),
+        stale ? h('div', { className: 'dso-delivery-hint' }, t('deliveryStaleHint')) : null,
+        h('div', { className: 'dso-delivery-outcome' }, outcome),
+        usage
+          ? h('div', { className: 'dso-delivery-row' },
+              h('span', { className: 'dso-delivery-key' }, t('deliveryUsage')),
+              h('span', { className: 'dso-delivery-val' }, usage),
+            )
+          : null,
+        caveats
+          ? h('div', { className: 'dso-delivery-row is-caveats' },
+              h('span', { className: 'dso-delivery-key' }, t('deliveryCaveats')),
+              h('span', { className: 'dso-delivery-val' }, caveats),
+            )
+          : null,
+      )
+    }
+
     function TaskCard(props) {
       const task = props.task
       const t = props.t
@@ -476,6 +606,9 @@ window.__ModuleLoader__.load({
           break
         }
       }
+      const lastStep = steps.length > 0 ? steps[steps.length - 1] : undefined
+      const running = steps.filter((step) => !TERMINAL_STEP_STATES.has(String(step.state || ''))).length
+      const settled = steps.length - running
       const awaiting = task.state === 'awaiting-acceptance' || task.state === 'awaiting-user'
       const needsInput = task.state === 'needs-input'
       const done = task.state === 'done'
@@ -485,23 +618,69 @@ window.__ModuleLoader__.load({
       const endedAfterInterruption = done && task.closedBy === 'panel' && task.closedFrom === 'interrupted'
       const softCheckpoint = awaiting && steps.length > 0 && steps[steps.length - 1].watchdog === 'soft-sent'
       const hardCheckpoint = awaiting && steps.length > 0 && steps[steps.length - 1].watchdog === 'hard-interrupted'
+      const delivery = task.delivery !== null && typeof task.delivery === 'object' ? task.delivery : null
+      const deliveryState = delivery === null ? 'none' : String(delivery.state || 'none')
+      const reviewState = String(task.reviewState || '')
+      const reviewVisible = task.reviewApplies === true && reviewState.length > 0
+      const detailsKey = String(task.id)
+      const detailsOpen = props.taskOverrides[detailsKey] === true
+      const detailsId = 'dso-details-' + task.id
+      const fallbackSummary = lastStep === undefined ? '' : plainSummary(lastStep.summary)
       let provenance = ''
       if (done) {
         if (task.closedBy === 'panel') provenance = t(endedAfterInterruption ? 'closedAfterInterruption' : 'closedFromPanel')
         else if (task.userSaid) provenance = t('closedByUser', { quote: task.userSaid })
         else provenance = t('closedByMessage')
       }
-      return h('article', {
-        className: 'dso-task' + (awaiting ? ' is-awaiting' : '') + (needsInput ? ' is-needs-input' : '') + (interrupted ? ' is-interrupted' : ''),
-        'aria-label': task.id + ' ' + task.title,
-      },
-        h('div', { className: 'dso-task-head' },
-          h('span', { className: 'dso-id' }, task.id),
-          h('h4', { className: 'dso-task-title' }, task.title || t('untitled')),
-        ),
-        task.doneWhen ? h('p', { className: 'dso-condition' }, t('condition', { text: task.doneWhen })) : null,
-        steps.length > 0
-          ? h('div', { className: 'dso-steps' }, steps.map((step, index) => {
+      let reviewNode = null
+      if (reviewVisible && (task.state !== 'open' || reviewState !== 'passed')) {
+        if (reviewState === 'passed') {
+          reviewNode = h('div', { className: 'dso-review' },
+            h(CheckIcon, { size: 13, className: 'dso-tone-ok' }),
+            h('span', null, h('strong', null, t('reviewPassed')), t('reviewPassedNote')),
+          )
+        } else {
+          const failed = reviewState === 'failed'
+          const inconclusive = reviewState === 'inconclusive'
+          reviewNode = h('div', { className: 'dso-alert ' + (failed ? 'is-error' : 'is-warning') },
+            h(WarnIcon, { size: 13 }),
+            h('div', { className: 'dso-alert-body' },
+              h('strong', null, t(failed ? 'reviewFailed' : inconclusive ? 'reviewInconclusive' : 'reviewOther')),
+              h('span', null, t(failed ? 'reviewFailedHint' : inconclusive ? 'reviewInconclusiveHint' : 'reviewOtherHint')),
+            ),
+          )
+        }
+      }
+      let summaryNode = null
+      // A recorded summary can briefly be current while a further reviewer is
+      // running. An open matter shows only progress (and unresolved warnings),
+      // not a finished-looking delivery block; it returns when work settles.
+      if ((deliveryState === 'current' || deliveryState === 'stale') && !(task.state === 'open' && deliveryState === 'current')) {
+        summaryNode = h(DeliveryBlock, { delivery, t })
+      } else if (awaiting) {
+        summaryNode = h('div', { className: 'dso-fallback' },
+          h('div', { className: 'dso-fallback-title' }, t('deliveryMissing')),
+          h('div', { className: 'dso-fallback-label' }, t('deliveryFallbackLabel')),
+          h('div', { className: 'dso-fallback-text' + (fallbackSummary.length > 0 ? '' : ' is-empty') }, fallbackSummary.length > 0 ? fallbackSummary : t('deliveryFallbackEmpty')),
+        )
+      } else if (done) {
+        summaryNode = h('div', { className: 'dso-fallback is-quiet' }, t('deliveryNoneDone'))
+      }
+      const detailsToggle = steps.length > 0
+        ? h('button', {
+            type: 'button',
+            className: 'dso-details-toggle',
+            'aria-expanded': detailsOpen,
+            'aria-controls': detailsId,
+            onClick: () => props.onToggleDetails(detailsKey, !detailsOpen),
+          },
+            h('span', { className: 'dso-details-caret' + (detailsOpen ? ' is-open' : ''), 'aria-hidden': true }, h(ChevronUpIcon, { size: 12 })),
+            h('span', null, t(detailsOpen ? 'detailsClose' : 'detailsOpen', { n: steps.length })),
+          )
+        : null
+      const detailsPanel = detailsOpen && steps.length > 0
+        ? h('div', { id: detailsId, className: 'dso-details-panel' },
+            h('div', { className: 'dso-steps' }, steps.map((step, index) => {
               const stepKey = task.id + ':' + String(index) + ':' + (step.childId || '')
               const override = props.stepOverrides[stepKey]
               const open = override === undefined ? (index === lastWithSummary && steps[index].state === 'completed') : override === true
@@ -514,8 +693,30 @@ window.__ModuleLoader__.load({
                 stepKey,
                 onToggle: props.onToggleStep,
               })
-            }))
-          : h('div', { className: 'dso-empty-steps' }, t('noSteps')),
+            })),
+          )
+        : null
+      return h('article', {
+        className: 'dso-task' + (awaiting ? ' is-awaiting' : '') + (needsInput ? ' is-needs-input' : '') + (interrupted ? ' is-interrupted' : ''),
+        'aria-label': task.id + ' ' + task.title,
+      },
+        h('div', { className: 'dso-task-head' },
+          h('span', { className: 'dso-id' }, task.id),
+          h('h4', { className: 'dso-task-title' }, task.title || t('untitled')),
+        ),
+        task.doneWhen ? h('p', { className: 'dso-condition' }, t('condition', { text: task.doneWhen })) : null,
+        summaryNode,
+        reviewNode,
+        task.reportMissing
+          ? h('div', { className: 'dso-alert is-warning' }, h(WarnIcon, { size: 13 }), h('span', null, t('reportMissing')))
+          : null,
+        needsInput
+          ? h('div', { className: 'dso-blocker', role: 'group', 'aria-label': t('needsInputTitle') },
+              h('div', { className: 'dso-blocker-head' }, h(WarnIcon, { size: 13 }), h('span', null, t('needsInputTitle'))),
+              h('div', { className: 'dso-blocker-note' }, task.needsInputNote || '…'),
+              h('div', { className: 'dso-blocker-hint' }, t('needsInputAfter')),
+            )
+          : null,
         task.batch && (task.batch.failed > 0 || task.batch.state === 'incomplete')
           ? h('div', { className: 'dso-batch-failure' }, t(task.batch.failed > 0 ? 'batchFailed' : 'batchIncomplete', {
               failed: task.batch.failed,
@@ -523,6 +724,17 @@ window.__ModuleLoader__.load({
               count: task.batch.count,
             }))
           : null,
+        task.state === 'open'
+          ? h('div', { className: 'dso-progress' },
+              steps.length === 0
+                ? t('noSteps')
+                : running > 0
+                  ? t('progressRunning', { running, settled, total: steps.length })
+                  : t('progressIdle', { total: steps.length }),
+            )
+          : null,
+        detailsToggle,
+        detailsPanel,
         provenance
           ? h('div', { className: 'dso-provenance' },
               endedAfterInterruption ? h(CrossIcon, { size: 13, className: 'dso-tone-muted' }) : h(CheckIcon, { size: 13, className: 'dso-tone-ok' }),
@@ -540,10 +752,6 @@ window.__ModuleLoader__.load({
                 onClick: () => props.onComplete(task),
               }, closing ? h(Fragment, null, h(Spinner), t('completing')) : t('complete')),
             )
-          : needsInput
-            ? h('div', { className: 'dso-actions' },
-                h('span', { className: 'dso-await-hint' }, t('needsInputHint', { note: task.needsInputNote || '…' })),
-              )
           : interrupted
             ? h('div', { className: 'dso-actions' },
                 h('span', { className: 'dso-await-hint' }, t('interruptedHint')),
@@ -565,6 +773,7 @@ window.__ModuleLoader__.load({
       const [snapshot, setSnapshot] = useState(null)
       const [expanded, setExpanded] = useState(false)
       const [doneOpen, setDoneOpen] = useState(false)
+      const [taskOverrides, setTaskOverrides] = useState({})
       const [stepOverrides, setStepOverrides] = useState({})
       const [pending, setPending] = useState(null)
       const [toast, setToast] = useState(null)
@@ -624,6 +833,7 @@ window.__ModuleLoader__.load({
         setOffline(false)
         setExpanded(false)
         setDoneOpen(false)
+        setTaskOverrides({})
         setStepOverrides({})
         setPending(null)
         busyRef.current = null
@@ -843,6 +1053,14 @@ window.__ModuleLoader__.load({
         })
       }, [])
 
+      const toggleTaskDetails = useCallback((id, open) => {
+        setTaskOverrides((current) => {
+          const next = Object.assign({}, current)
+          next[id] = open === true
+          return next
+        })
+      }, [])
+
       const snapshotTasks = snapshot && Array.isArray(snapshot.tasks) ? snapshot.tasks : []
       const hasTasks = snapshotTasks.length > 0
       if (!hasTasks && !offline) return null
@@ -898,7 +1116,9 @@ window.__ModuleLoader__.load({
             t,
             now,
             pending,
+            taskOverrides,
             stepOverrides,
+            onToggleDetails: toggleTaskDetails,
             onToggleStep: toggleStep,
             onComplete: (target) => {
               if (pending === null) act('complete', target)
@@ -963,7 +1183,9 @@ window.__ModuleLoader__.load({
                         t,
                         now,
                         pending,
+                        taskOverrides,
                         stepOverrides,
+                        onToggleDetails: toggleTaskDetails,
                         onToggleStep: toggleStep,
                         onComplete: () => {},
                         onEndInterrupted: () => {},

@@ -1,11 +1,11 @@
 {
   "name": "@chanvging/dsh-session-orchestrator",
-  "version": "0.11.1",
-  "description": "Adds an Orchestrator agent preset and tools: it delegates bounded work to subagents, keeps optional shared direction and notes, archives work orders and self-reports, summons independent review on demand, and never marks a matter finished unless you say so.",
+  "version": "0.12.0",
+  "description": "Adds an Orchestrator agent preset and tools: it delegates bounded work to subagents, keeps optional shared direction and notes, archives work orders and self-reports, summons independent review on demand, records a concise user-facing delivery summary, and shows outcomes before process in the task panel. A matter is never finished unless you say so.",
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "node tests/panel.test.mjs && node tests/watchdog.test.mjs && node tests/brief-evidence.test.mjs"
+    "test": "node tests/panel.test.mjs && node tests/watchdog.test.mjs && node tests/brief-evidence.test.mjs && node tests/persona-delivery.test.mjs && node tests/client-delivery.test.mjs"
   },
   "exports": {
     ".": "./index.js",
@@ -57,5 +57,11 @@
   "license": "MIT",
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "yaml": "^2.8.1"
   }
 }

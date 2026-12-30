@@ -71,7 +71,7 @@ plugin.apply(ctx, {})
 assert.equal(routes.length, 1)
 assert.equal(routes[0].path, '/dsh-session-orchestrator/api')
 assert.equal(routes[0].auth, 'required')
-assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'record_task_note', 'remember_session', 'update_brief', 'verify_step'])
+assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'record_delivery', 'record_task_note', 'remember_session', 'update_brief', 'verify_step'])
 
 async function call(method, endpoint, options = {}) {
   const headers = Object.assign({ host: '127.0.0.1:54203' }, options.noHeader ? {} : { 'x-dsh-orchestrator-panel': '1' }, options.headers || {})
@@ -542,6 +542,119 @@ const listedCleanTitle = await tools.get('list_tasks').execute({}, { agent })
 assert.equal(listedCleanTitle.tasks.find((task) => task.id === 'R11').title, '旧记录里的编号前缀')
 const snapshotCleanTitle = await call('GET', `${base}/state?session=${owner}`, { headers: { origin: 'http://127.0.0.1:54203' } })
 assert.equal(snapshotCleanTitle.body.snapshot.tasks.find((task) => task.id === 'R11').title, '旧记录里的编号前缀')
+
+/* Delivery snapshots: the browser gets a small view model, not the ledger.
+   It must distinguish a current lead summary, later work that makes it stale,
+   unresolved independent review, and an absent report archive. */
+const deliveryClock = Date.now()
+const deliveryReview = (state, label) => ({ state, label, method: 'fresh-read-only-reviewer', at: deliveryClock - 100, byRunKey: 'review-run', byChildId: 'review-child', byName: 'agent-review', reportPath: join(root, 'review-report.md'), reportHash: 'review-hash' })
+const reviewedWorkStep = (id, runKey, state, label) => ({
+  childId: `work-${id}`, name: `agent-${id}`, role: '实现功能', kind: 'work', mode: 'implement', state: 'completed', runKey,
+  startedAt: deliveryClock - 5000, endedAt: deliveryClock - 2000, reportPath: join(root, `work-${id}-report.md`), reportHash: `hash-${id}`,
+  summary: '【内部过程】详细技术自述不应出现在默认折叠的卡片上。',
+  verification: deliveryReview(state, label), verifications: [deliveryReview(state, label)],
+})
+const deliveryFixtures = [
+  {
+    id: 'R20', title: '交付周报导出脚本', state: 'open', createdAt: deliveryClock - 8000, updatedAt: deliveryClock - 1000,
+    steps: [
+      reviewedWorkStep('20', 'work-run-20', 'passed', '通过'),
+      { childId: 'review-20', name: 'agent-review-20', role: '独立复核', kind: 'verify', mode: 'verify', state: 'completed', runKey: 'review-run-20', startedAt: deliveryClock - 1900, endedAt: deliveryClock - 500, reportPath: join(root, 'review-20.md'), summary: '【复核结论】通过\n复核细节也不应默认展开。' },
+    ],
+  },
+  {
+    id: 'R21', title: '管理员路径仍有失败', state: 'open', createdAt: deliveryClock - 8000, updatedAt: deliveryClock - 1000,
+    steps: [reviewedWorkStep('21', 'work-run-21', 'failed', '不通过')],
+  },
+  {
+    id: 'R22', title: '复核证据不足', state: 'open', createdAt: deliveryClock - 8000, updatedAt: deliveryClock - 1000,
+    steps: [reviewedWorkStep('22', 'work-run-22', 'inconclusive', '复核报告被截断')],
+  },
+  {
+    id: 'R23', title: '缺少报告留档', state: 'open', createdAt: deliveryClock - 8000, updatedAt: deliveryClock - 1000,
+    steps: [{ childId: 'work-23', name: 'agent-23', role: '实现', kind: 'work', mode: 'implement', state: 'completed', runKey: 'work-run-23', startedAt: deliveryClock - 5000, endedAt: deliveryClock - 2000, summary: '结论：功能可用。' }],
+  },
+  {
+    id: 'R24', title: '只是软预算检查点', state: 'open', createdAt: deliveryClock - 8000, updatedAt: deliveryClock - 1000,
+    steps: [{ childId: 'work-24', name: 'agent-24', role: '调查', kind: 'work', mode: 'investigate', state: 'completed', runKey: 'work-run-24', startedAt: deliveryClock - 5000, endedAt: deliveryClock - 2000, watchdog: 'soft-sent', reportPath: join(root, 'work-24-report.md'), summary: '检查点：已有部分发现，但还没整理完。' }],
+  },
+]
+onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
+onDisk.tasks.push(...deliveryFixtures)
+writeFileSync(ledger, JSON.stringify(onDisk, null, 2))
+const emptyDeliverySnapshot = await call('GET', `${base}/state?session=${owner}`)
+for (const id of ['R20', 'R21', 'R22', 'R23', 'R24']) {
+  const row = emptyDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === id)
+  assert.deepEqual(row.delivery, { state: 'none', outcome: '', usage: '', caveats: '', recordedAt: 0 }, `${id} starts without inventing a lead summary`)
+}
+assert.equal(emptyDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === 'R20').reviewState, 'passed')
+assert.equal(emptyDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === 'R20').reviewApplies, true)
+assert.equal(emptyDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === 'R20').reportMissing, false)
+assert.equal(emptyDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === 'R21').reviewState, 'failed')
+assert.equal(emptyDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === 'R22').reviewState, 'inconclusive')
+assert.equal(emptyDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === 'R23').reportMissing, true)
+await assert.rejects(
+  tools.get('record_delivery').execute({ task: 'R24', outcome: '检查点不应包装成交付' }, { agent }),
+  /closed at its soft-budget checkpoint/,
+)
+assert.equal('delivery' in JSON.parse(readFileSync(ledger, 'utf8')).tasks.find((task) => task.id === 'R24'), false)
+
+const scriptDelivery = await tools.get('record_delivery').execute(
+  {
+    task: 'R20',
+    outcome: '周报导出脚本已完成；已通过独立复核的定向检查。',
+    usage: 'node scripts/weekly-report.mjs --week 2026-W52 > weekly.md',
+    caveats: '只验证了本次提供的样例数据，其他数据源尚未测试。',
+  },
+  { agent },
+)
+assert.equal(scriptDelivery.targetChildId, 'work-20')
+const withDeliverySnapshot = await call('GET', `${base}/state?session=${owner}`)
+const scriptCard = withDeliverySnapshot.body.snapshot.tasks.find((task) => task.id === 'R20')
+assert.deepEqual(scriptCard.delivery, {
+  state: 'current',
+  outcome: '周报导出脚本已完成；已通过独立复核的定向检查。',
+  usage: 'node scripts/weekly-report.mjs --week 2026-W52 > weekly.md',
+  caveats: '只验证了本次提供的样例数据，其他数据源尚未测试。',
+  recordedAt: scriptDelivery.recordedAt,
+})
+assert.equal(scriptCard.state, 'awaiting-acceptance', 'recording a user-facing summary does not accept the matter')
+assert.equal(scriptCard.reviewState, 'passed')
+assert.equal(scriptCard.reviewApplies, true)
+assert.equal(scriptCard.reportMissing, false)
+assert.deepEqual(Object.keys(scriptCard.steps[0]).sort(), ['batchId', 'childId', 'endedAt', 'hardMinutes', 'mode', 'name', 'role', 'scope', 'softMinutes', 'startedAt', 'state', 'summary', 'watchdog'], 'the panel snapshot still exposes only the original safe step fields')
+assert.equal(JSON.parse(readFileSync(ledger, 'utf8')).tasks.find((task) => task.id === 'R20').state, 'open')
+
+await tools.get('record_delivery').execute({ task: 'R21', outcome: '越权拒绝已实现，但管理员路径的回归仍失败。', caveats: '独立复核不通过，修复后才能验收。' }, { agent })
+const failedReviewSnapshot = await call('GET', `${base}/state?session=${owner}`)
+const failedCard = failedReviewSnapshot.body.snapshot.tasks.find((task) => task.id === 'R21')
+assert.equal(failedCard.delivery.state, 'current')
+assert.equal(failedCard.reviewState, 'failed')
+assert.equal(failedCard.reviewApplies, true)
+assert.equal(failedCard.state, 'awaiting-acceptance', 'a failed advisory review does not let the host close or reject automatically')
+
+await tools.get('record_delivery').execute({ task: 'R23', outcome: '功能已经可以使用，但目前只有工人自述。', usage: '打开测试地址 http://127.0.0.1:4311/preview' }, { agent })
+const missingReportSnapshot = await call('GET', `${base}/state?session=${owner}`)
+const missingCard = missingReportSnapshot.body.snapshot.tasks.find((task) => task.id === 'R23')
+assert.equal(missingCard.delivery.state, 'current')
+assert.equal(missingCard.delivery.usage, '打开测试地址 http://127.0.0.1:4311/preview')
+assert.equal(missingCard.reportMissing, true, 'a summary must not hide a missing self-report archive')
+
+onDisk = JSON.parse(readFileSync(ledger, 'utf8'))
+onDisk.tasks.find((task) => task.id === 'R20').steps.push({ childId: 'work-20b', name: 'agent-20b', role: '补充兼容性', kind: 'work', mode: 'implement', state: 'running', runKey: 'work-run-20b', startedAt: deliveryClock + 1000, endedAt: 0, summary: '' })
+writeFileSync(ledger, JSON.stringify(onDisk, null, 2))
+const staleSnapshot = await call('GET', `${base}/state?session=${owner}`)
+const staleCard = staleSnapshot.body.snapshot.tasks.find((task) => task.id === 'R20')
+assert.equal(staleCard.state, 'open')
+assert.equal(staleCard.delivery.state, 'stale', 'the old successful summary cannot speak for later work')
+assert.match(staleCard.delivery.outcome, /周报导出脚本已完成/, 'the old text remains available for attribution')
+assert.equal(staleCard.reviewState, 'passed')
+assert.equal(staleCard.reviewApplies, false, 'the earlier passed review also applies only to the earlier run')
+const staleHostList = await tools.get('list_tasks').execute({}, { agent })
+const staleHostTask = staleHostList.tasks.find((task) => task.id === 'R20')
+assert.equal(staleHostTask.deliveryState, 'stale')
+assert.equal(staleHostTask.deliveryOutcome, scriptCard.delivery.outcome)
+assert.match(tools.get('list_tasks').output.render({}, staleHostList)[0].text, /交付说明已过时：只针对上一次交付（实现功能 · work-20）/)
 
 resolveActivation = null
 await assert.rejects(tools.get('dispatch_task').execute({ request: '不应启动', effort: 'low', task: 'R5', mode: 'implement', acceptance: '不应启动' }, { agent }), /already done/)

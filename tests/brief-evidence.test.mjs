@@ -342,6 +342,12 @@ try {
   assert.equal(listedTask.runningUnawareNotes, 1)
   assert.deepEqual(listedTask.notes.map((note) => note.id), ['N2', 'N3'])
   assert.equal(listedTask.briefVersion, 2)
+  await assert.rejects(
+    tools.get('record_delivery').execute({ task: 'R1', outcome: '还不能交付' }, { agent }),
+    /needs a finished delivery awaiting acceptance; task R1 is open/,
+    'a running worker must not be presented as a finished delivery',
+  )
+  assert.equal('delivery' in taskOf(readDoc(), 'R1'), false, 'a rejected summary must not touch the ledger')
 
   const report2 = '【复核结论】通过\n结论：这是普通工人的自报，不是独立复核，宿主不能因此盖章。\n证据：定向用例 4 通过，0 失败，0 跳过。'
   endChild('child-1', 'completed', report2)
@@ -360,6 +366,63 @@ try {
   rendered = tools.get('list_tasks').output.render({}, listed)[0].text
   assert.match(rendered, /普通工人的自报|工人自述/)
   assert.doesNotMatch(rendered, /✓ 独立复核/)
+  assert.equal(listedTask.deliveryState, 'none')
+  assert.match(rendered, /尚未记录面向用户的总体交付说明/)
+
+  const delivery1 = await tools.get('record_delivery').execute(
+    {
+      task: 'R1',
+      outcome: '  已完成旧配置迁移，新增对不支持字段的明确错误；默认只处理 v1 旧格式。  ',
+      usage: '运行 node scripts/migrate-config.mjs --check 预览；确认后去掉 --check 写回。',
+      caveats: '只验证了临时夹具；真实生产配置尚未读取或修改。',
+    },
+    { agent },
+  )
+  assert.equal(delivery1.task, 'R1')
+  assert.equal(delivery1.targetChildId, 'child-1')
+  assert.equal(delivery1.hasUsage, true)
+  assert.equal(delivery1.hasCaveats, true)
+  assert.equal(delivery1.outcomeLength, '已完成旧配置迁移，新增对不支持字段的明确错误；默认只处理 v1 旧格式。'.length)
+  doc = readDoc()
+  assert.equal(taskOf(doc, 'R1').state, 'open', 'a delivery summary never ends the matter')
+  assert.equal(taskOf(doc, 'R1').steps[1].verification, undefined, 'a delivery summary never stamps a review verdict')
+  assert.equal(taskOf(doc, 'R1').delivery.targetRunKey, finished2.runKey)
+  assert.equal(taskOf(doc, 'R1').delivery.targetStartedAt, finished2.startedAt)
+  assert.equal(taskOf(doc, 'R1').delivery.targetRole, '实现迁移')
+  assert.equal(taskOf(doc, 'R1').delivery.by, 'lead')
+  assert.match(tools.get('record_delivery').output.render({}, delivery1)[0].text, /不会结束事项.*不会修改独立复核或验收状态/)
+  listed = await tools.get('list_tasks').execute({}, { agent })
+  listedTask = listed.tasks.find((task) => task.id === 'R1')
+  assert.equal(listedTask.deliveryState, 'current')
+  assert.equal(listedTask.deliveryOutcome, '已完成旧配置迁移，新增对不支持字段的明确错误；默认只处理 v1 旧格式。')
+  assert.equal(listedTask.deliveryUsage, '运行 node scripts/migrate-config.mjs --check 预览；确认后去掉 --check 写回。')
+  assert.equal(listedTask.deliveryCaveats, '只验证了临时夹具；真实生产配置尚未读取或修改。')
+  assert.equal(listedTask.deliveryTargetChildId, 'child-1')
+  assert.equal(listedTask.deliveryTargetRole, '实现迁移')
+  assert.equal(listedTask.deliveryRecordedAt, delivery1.recordedAt)
+  rendered = tools.get('list_tasks').output.render({}, listed)[0].text
+  assert.match(rendered, /交付说明（主智能体写给用户的总体结论；不是宿主验证或用户验收）/)
+  assert.match(rendered, /结论：已完成旧配置迁移/)
+  assert.match(rendered, /用法 \/ 查看：运行 node scripts\/migrate-config\.mjs --check/)
+  assert.match(rendered, /注意：只验证了临时夹具/)
+  assert.doesNotMatch(rendered, /尚未记录面向用户的总体交付说明/)
+
+  const beforeRejectedDeliveries = readFileSync(tasksPath, 'utf8')
+  await assert.rejects(tools.get('record_delivery').execute({ task: 'R1', outcome: ' \n\t ' }, { agent }), /`outcome` is required/)
+  await assert.rejects(tools.get('record_delivery').execute({ task: 'R1', outcome: '长'.repeat(1201) }, { agent }), /`outcome` is too long/)
+  await assert.rejects(tools.get('record_delivery').execute({ task: 'R1', outcome: '有效结论', usage: '长'.repeat(1201) }, { agent }), /`usage` is too long/)
+  await assert.rejects(tools.get('record_delivery').execute({ task: 'R1', outcome: '有效结论', caveats: '长'.repeat(1201) }, { agent }), /`caveats` is too long/)
+  await assert.rejects(tools.get('record_delivery').execute({ task: 'R1', outcome: 42 }, { agent }), /`outcome` must be plain text/)
+  await assert.rejects(tools.get('record_delivery').execute({ task: 'R404', outcome: '无处可记' }, { agent }), /no task "R404"/)
+  await assert.rejects(
+    tools.get('record_delivery').execute({ task: 'R1', outcome: 'worker 不应能写交付说明' }, { agent: forbiddenWorker }),
+    /only be called by the orchestrating lead/,
+  )
+  await assert.rejects(
+    tools.get('record_delivery').execute({ task: 'R1', outcome: '归属不明时 fail closed' }, { agent: { id: 'owner-unavailable' } }),
+    /could not verify that the caller is the orchestrating lead/,
+  )
+  assert.equal(readFileSync(tasksPath, 'utf8'), beforeRejectedDeliveries, 'rejected summaries and failed root checks leave the ledger byte-for-byte unchanged')
 
   const verification = await tools.get('verify_step').execute({ task: 'R1', focus: '确认没有修改真实生产配置' }, { agent })
   assert.equal(verification.task, 'R1')
@@ -437,6 +500,8 @@ try {
   assert.match(listedTask.lastVerificationBy, /child-2/)
   assert.equal(listedTask.lastVerificationReportPath, completedReviewer.reportPath)
   assert.equal(listedTask.lastVerificationApplies, true)
+  assert.equal(listedTask.deliveryState, 'current', 'starting or finishing a reviewer does not change which work delivery the summary describes')
+  assert.equal(listedTask.deliveryOutcome, delivery1 && taskOf(readDoc(), 'R1').delivery.outcome)
   rendered = tools.get('list_tasks').output.render({}, listed)[0].text
   assert.match(rendered, /✓ 独立复核：通过（针对最近交付的步骤/)
   assert.match(rendered, /不是宿主亲自执行了全部测试的证明/)
@@ -464,18 +529,46 @@ try {
   assert.equal(listedTask.lastKind, 'work')
   assert.equal(listedTask.lastVerificationState, 'passed')
   assert.equal(listedTask.lastVerificationApplies, false)
+  assert.equal(listedTask.deliveryState, 'stale', 'new work invalidates the old overall conclusion')
+  assert.match(listedTask.deliveryOutcome, /已完成旧配置迁移/, 'stale text is retained only for attribution, not overwritten or deleted')
   rendered = tools.get('list_tasks').output.render({}, listed)[0].text
   assert.match(rendered, /针对较早步骤；最近的工作尚无独立复核/)
   assert.match(rendered, /不能自动替后来的改动背书/)
+  assert.match(rendered, /⚠ 交付说明已过时：只针对上一次交付（实现迁移 · child-1）/)
+  assert.match(rendered, /不能替之后的新工作背书/)
+  assert.doesNotMatch(rendered, /^\s+结论：已完成旧配置迁移/m, 'a stale conclusion is not rendered as the current delivery')
   const report3 = '结论：边界检查已补充。\n证据：定向用例 5 通过，0 失败，0 跳过。'
   endChild('child-1', 'completed', report3)
   assert.equal(timers.size, 0)
   listed = await tools.get('list_tasks').execute({}, { agent })
   listedTask = listed.tasks.find((task) => task.id === 'R1')
   assert.equal(listedTask.lastVerificationApplies, false)
+  assert.equal(listedTask.deliveryState, 'stale', 'finishing a later run does not revive the old summary')
   assert.equal(listedTask.lastReportPath, join(stateDir, 'runs', taskOf(readDoc(), 'R1').steps[3].runKey, 'report.md'))
   rendered = tools.get('list_tasks').output.render({}, listed)[0].text
   assert.match(rendered, /证据状态：最近交付目前只有工人自述/)
+  assert.match(rendered, /最新交付已在待验收；确认证据后再次调用 record_delivery/)
+  const deliverableNoDetails = await tools.get('record_delivery').execute(
+    { task: 'R1', outcome: '旧配置迁移和边界检查均已完成；现在会明确拒绝不支持的嵌套引用。' },
+    { agent },
+  )
+  assert.equal(deliverableNoDetails.hasUsage, false)
+  assert.equal(deliverableNoDetails.hasCaveats, false)
+  doc = readDoc()
+  const delivery2 = taskOf(doc, 'R1').delivery
+  assert.equal(delivery2.targetRunKey, taskOf(doc, 'R1').steps[3].runKey)
+  assert.equal(delivery2.targetChildId, 'child-1')
+  assert.equal(delivery2.usage, '')
+  assert.equal(delivery2.caveats, '')
+  listed = await tools.get('list_tasks').execute({}, { agent })
+  listedTask = listed.tasks.find((task) => task.id === 'R1')
+  assert.equal(listedTask.deliveryState, 'current')
+  assert.equal(listedTask.deliveryOutcome, '旧配置迁移和边界检查均已完成；现在会明确拒绝不支持的嵌套引用。')
+  rendered = tools.get('list_tasks').output.render({}, listed)[0].text
+  assert.match(rendered, /结论：旧配置迁移和边界检查均已完成/)
+  assert.doesNotMatch(rendered, /用法 \/ 查看：/)
+  assert.doesNotMatch(rendered, /注意：/)
+  assert.doesNotMatch(rendered, /交付说明已过时/)
 
   const lightweight = await tools.get('open_task').execute({ title: '修复权限判断' }, { agent })
   assert.equal(lightweight.id, 'R2')
@@ -534,6 +627,24 @@ try {
   assert.match(rendered, /不要把该步当作已验证或直接交付/)
   assert.match(rendered, /独立复核没有给出通过结论/)
   assert.equal(taskOf(readDoc(), 'R2').state, 'open')
+  const authDelivery = await tools.get('record_delivery').execute(
+    {
+      task: 'R2',
+      outcome: '越权访问已被拒绝，但管理员回归用例失败，因此这次交付尚未满足验收。',
+      caveats: '独立复核不通过：管理员路径有 1 个断言失败；修复后需要重新验证。',
+    },
+    { agent },
+  )
+  assert.equal(authDelivery.task, 'R2')
+  listed = await tools.get('list_tasks').execute({}, { agent })
+  listedTask = listed.tasks.find((task) => task.id === 'R2')
+  assert.equal(listedTask.state, 'awaiting-acceptance')
+  assert.equal(listedTask.deliveryState, 'current')
+  assert.equal(listedTask.lastVerificationState, 'failed')
+  rendered = tools.get('list_tasks').output.render({}, listed)[0].text
+  assert.match(rendered, /结论：越权访问已被拒绝，但管理员回归用例失败/)
+  assert.match(rendered, /⚠ 独立复核：不通过/)
+  assert.equal(taskOf(readDoc(), 'R2').state, 'open', 'recording an honest summary of a failed delivery does not accept it')
 
   const unclearReview = await tools.get('verify_step').execute({ task: 'R2', childId: 'child-3' }, { agent })
   assert.equal(unclearReview.childId, 'child-5')
@@ -549,6 +660,7 @@ try {
   listed = await tools.get('list_tasks').execute({}, { agent })
   listedTask = listed.tasks.find((task) => task.id === 'R2')
   assert.equal(listedTask.lastVerificationState, 'inconclusive')
+  assert.equal(listedTask.deliveryState, 'current', 'another reviewer still judges the same completed work run')
   rendered = tools.get('list_tasks').output.render({}, listed)[0].text
   assert.match(rendered, /⚠ 独立复核：复核报告没有给出可识别的结论标记/)
   assert.match(rendered, /不要把“证据不足”当作通过/)
@@ -656,6 +768,16 @@ try {
   assert.equal(hugeMeta.characters, hugeReport.length)
   assert.equal(hugeMeta.truncated, true)
   assert.equal(hugeMeta.sha256, notesOnlyStep.reportHash)
+  const closedR5 = await tools.get('mark_task_done').execute({ task: 'R5', userSaid: '这件事可以了，结束吧。' }, { agent })
+  assert.equal(closedR5.id, 'R5')
+  assert.equal(closedR5.userSaid, '这件事可以了，结束吧。')
+  assert.equal(taskOf(readDoc(), 'R5').state, 'done')
+  const closedLedger = readFileSync(tasksPath, 'utf8')
+  await assert.rejects(
+    tools.get('record_delivery').execute({ task: 'R5', outcome: '用户已结束后再改写交付说明' }, { agent }),
+    /already done; its delivery was already accepted or ended/,
+  )
+  assert.equal(readFileSync(tasksPath, 'utf8'), closedLedger, 'a closed matter keeps its recorded outcome unchanged')
 
   doc = readDoc()
   doc.tasks.push({

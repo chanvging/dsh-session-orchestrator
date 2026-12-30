@@ -123,7 +123,7 @@ try {
   assert.equal(deniedForScope[0].includes('continue_task'), false)
 
   plugin.apply(ctx, {})
-  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'record_task_note', 'remember_session', 'update_brief', 'verify_step'])
+  assert.deepEqual([...tools.keys()].sort(), ['continue_task', 'dispatch_parallel', 'dispatch_task', 'list_tasks', 'mark_task_done', 'mark_task_needs_input', 'open_task', 'recall_sessions', 'record_delivery', 'record_task_note', 'remember_session', 'update_brief', 'verify_step'])
 
   const opened = await tools.get('open_task').execute({ title: '有界调查' }, { agent })
   assert.equal(opened.id, 'R1')

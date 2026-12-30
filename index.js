@@ -129,6 +129,7 @@ const MARK_DONE = 'mark_task_done'
 const NEEDS_INPUT = 'mark_task_needs_input'
 const UPDATE_BRIEF = 'update_brief'
 const RECORD_NOTE = 'record_task_note'
+const RECORD_DELIVERY = 'record_delivery'
 const VERIFY = 'verify_step'
 
 const STATE_DIR = '.dsh-orchestrator'
@@ -171,6 +172,7 @@ const MODE_LABELS = {
 const MINUTES_MAX = 240
 const BRIEF_FIELD_MAX = 8000
 const NOTE_TEXT_MAX = 4000
+const DELIVERY_TEXT_MAX = 1200
 const REPORT_MAX_CHARS = 65536
 const NOTE_KINDS = ['decision', 'fact', 'assumption', 'question']
 const NOTE_KIND_LABELS = {
@@ -777,6 +779,59 @@ function displayState(task) {
   return 'interrupted'
 }
 
+/** The latest non-reviewer step is the delivery a lead-facing summary describes. */
+function latestWorkStep(task) {
+  const steps = Array.isArray(task?.steps) ? task.steps : []
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    if (steps[index] !== null && typeof steps[index] === 'object' && steps[index].kind !== 'verify') return steps[index]
+  }
+  return undefined
+}
+
+function latestVerificationFor(task) {
+  const steps = Array.isArray(task?.steps) ? task.steps : []
+  let verificationStep
+  let verification
+  for (const step of steps) {
+    const record = step?.verification
+    if (record === null || typeof record !== 'object') continue
+    const at = Number.isFinite(record.at) ? record.at : 0
+    if (verification === undefined || at >= (Number.isFinite(verification.at) ? verification.at : 0)) {
+      verification = record
+      verificationStep = step
+    }
+  }
+  const workStep = latestWorkStep(task)
+  const applies = verification !== undefined && workStep !== undefined && String(verificationStep?.runKey ?? '') === String(workStep.runKey ?? '')
+  return { verification, verificationStep, applies }
+}
+
+/**
+ * A delivery summary is the lead's user-facing synthesis, not a worker report
+ * and not proof of verification. It belongs to one completed work run; when a
+ * later work step is recorded the old text remains for history but is stale.
+ */
+function deliveryView(task) {
+  const saved = task?.delivery
+  if (saved === null || typeof saved !== 'object' || typeof saved.outcome !== 'string' || saved.outcome.length === 0) {
+    return { state: 'none', outcome: '', usage: '', caveats: '', recordedAt: 0, targetChildId: '', targetRole: '' }
+  }
+  const target = latestWorkStep(task)
+  const current = target !== undefined &&
+    String(saved.targetRunKey ?? '') === String(target.runKey ?? '') &&
+    String(saved.targetChildId ?? '') === String(target.childId ?? '') &&
+    Number(saved.targetStartedAt ?? 0) === (Number.isFinite(target.startedAt) ? target.startedAt : 0)
+  return {
+    state: current ? 'current' : 'stale',
+    outcome: saved.outcome,
+    usage: String(saved.usage ?? ''),
+    caveats: String(saved.caveats ?? ''),
+    recordedAt: Number.isFinite(saved.recordedAt) ? saved.recordedAt : 0,
+    targetChildId: String(saved.targetChildId ?? ''),
+    targetRole: String(saved.targetRole ?? ''),
+  }
+}
+
 /** The text a worker closed with, trimmed to something a list can show. */
 function summarize(blocks) {
   if (!Array.isArray(blocks)) return ''
@@ -887,6 +942,10 @@ function closedFromOf(task) {
 function panelTask(task) {
   const steps = Array.isArray(task.steps) ? task.steps : []
   const batch = latestBatchSummary(task)
+  const delivery = deliveryView(task)
+  const review = latestVerificationFor(task)
+  const lastStep = steps.length > 0 ? steps[steps.length - 1] : undefined
+  const reportMissing = lastStep !== undefined && TERMINAL_STEPS.has(String(lastStep.state)) && !String(lastStep.reportPath ?? '')
   return {
     id: String(task.id ?? ''),
     title: displayTaskTitle(task.title),
@@ -900,6 +959,16 @@ function panelTask(task) {
     closedBy: closedByOf(task),
     closedFrom: closedFromOf(task),
     userSaid: String(task.userSaid ?? ''),
+    delivery: {
+      state: delivery.state,
+      outcome: delivery.outcome,
+      usage: delivery.usage,
+      caveats: delivery.caveats,
+      recordedAt: delivery.recordedAt,
+    },
+    reviewState: String(review.verification?.state ?? ''),
+    reviewApplies: review.applies,
+    reportMissing,
     batch: batch === undefined ? null : {
       id: batch.id,
       count: batch.count,
@@ -2882,9 +2951,119 @@ export function apply(ctx, config) {
   ctx.effect(
     () =>
       ctx.tools.register({
+        name: RECORD_DELIVERY,
+        description:
+          'Save a short, user-facing delivery summary for a matter in the task panel. Call it yourself once the work has actually settled and you are ready to hand the result to the user: the latest work must be completed and awaiting acceptance. Write the overall conclusion in your own words after weighing the evidence, not a copy of a worker report. `outcome` is required: what was delivered and any material limitation. `usage` is optional: how to run a script, where to open a test build, or where to find the deliverable; omit it when not applicable. `caveats` is optional: known limitations, unverified items, or important prerequisites. This is the lead-facing synthesis for the user, separate from the workers’ shared brief and notes. It never closes the matter, never changes a review verdict, and is not proof that the Host or an independent reviewer verified anything. If later work is added, the old summary becomes stale; call `record_delivery` again for the new delivery.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            task: { type: 'string', description: 'Matter id shown by open_task or list_tasks, such as R1.' },
+            outcome: {
+              type: 'string',
+              description: 'The overall result for the user in a few plain sentences: what was delivered, and what it does or does not establish. Do not paste the full worker report.',
+            },
+            usage: {
+              type: 'string',
+              description: 'Optional: how to use or try the result, such as a runnable command for a script or a test URL for a feature. Omit when there is nothing useful to add.',
+            },
+            caveats: {
+              type: 'string',
+              description: 'Optional: important known limitations, unverified parts, or prerequisites. Mention material failed or inconclusive checks here rather than hiding them.',
+            },
+          },
+          required: ['task', 'outcome'],
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              task: { type: 'string' },
+              outcomeLength: { type: 'integer' },
+              hasUsage: { type: 'boolean' },
+              hasCaveats: { type: 'boolean' },
+              targetChildId: { type: 'string' },
+              recordedAt: { type: 'integer' },
+              path: { type: 'string' },
+            },
+            required: ['task', 'outcomeLength', 'hasUsage', 'hasCaveats', 'targetChildId', 'recordedAt', 'path'],
+          },
+          render: (_args, value) => TEXT(
+            `已为 ${value.task} 保存给用户的交付说明，将显示在任务面板待验收卡片的结论区。它不会结束事项，也不会修改独立复核或验收状态；后续有新工作时旧说明会自动标为过时，届时在最新交付就绪后再次调用 record_delivery。`,
+          ),
+        },
+        async execute(args, exec) {
+          requireOrchestratorRoot(exec, 'record_delivery')
+          const agent = exec.agent
+          const cwd = workspaceOf(ctx.sessions.get(agent.id))
+          const owner = ownerId(ctx, agent)
+          const doc = readTasks(cwd, owner)
+          const task = findTask(doc, args.task)
+          if (task === undefined) {
+            const candidates = doc.tasks.filter((row) => displayState(row) === 'awaiting-acceptance').map((row) => `${row.id} ${row.title}`)
+            throw new Error(`no task "${args.task}" in this session${candidates.length > 0 ? `; awaiting acceptance: ${candidates.join('; ')}` : ''}.`)
+          }
+          const state = displayState(task)
+          if (state === 'done') throw new Error(`task ${task.id} is already done; its delivery was already accepted or ended. Do not rewrite the summary of a closed matter.`)
+          if (state !== 'awaiting-acceptance') {
+            throw new Error(`record_delivery needs a finished delivery awaiting acceptance; task ${task.id} is ${state}. Wait until the latest work and every started step have settled, and summarize only a completed result. No summary was written.`)
+          }
+          const steps = Array.isArray(task.steps) ? task.steps : []
+          const target = latestWorkStep(task)
+          if (target === undefined || String(target.state) !== 'completed') {
+            throw new Error(`task ${task.id} has no completed non-reviewer work step to summarize. No summary was written.`)
+          }
+          const lastStep = steps[steps.length - 1]
+          if (String(lastStep?.watchdog ?? '') === 'soft-sent') {
+            throw new Error(`task ${task.id} closed at its soft-budget checkpoint; that is not a finished delivery to present for acceptance. Judge whether to continue or narrow the work first. No summary was written.`)
+          }
+          const read = (value, field, required) => {
+            if (value !== undefined && value !== null && typeof value !== 'string') throw new Error(`\`${field}\` must be plain text.`)
+            const text = typeof value === 'string' ? value.trim() : ''
+            if (required && text.length === 0) throw new Error(`\`${field}\` is required: write a short overall conclusion for the user. No summary was written.`)
+            if (text.length > DELIVERY_TEXT_MAX) {
+              throw new Error(`\`${field}\` is too long (${text.length} characters; keep the user-facing delivery summary under ${DELIVERY_TEXT_MAX} characters per field). Put details in the worker reports or usage text instead. No summary was written.`)
+            }
+            return text
+          }
+          const outcome = read(args.outcome, 'outcome', true)
+          const usage = read(args.usage, 'usage', false)
+          const caveats = read(args.caveats, 'caveats', false)
+          const now = Date.now()
+          task.delivery = {
+            outcome,
+            usage,
+            caveats,
+            by: 'lead',
+            recordedAt: now,
+            targetRunKey: String(target.runKey ?? ''),
+            targetChildId: String(target.childId ?? ''),
+            targetStartedAt: Number.isFinite(target.startedAt) ? target.startedAt : 0,
+            targetRole: String(target.role ?? ''),
+          }
+          task.updatedAt = now
+          writeTasks(cwd, owner, doc)
+          return {
+            task: String(task.id),
+            outcomeLength: outcome.length,
+            hasUsage: usage.length > 0,
+            hasCaveats: caveats.length > 0,
+            targetChildId: String(target.childId ?? ''),
+            recordedAt: now,
+            path: tasksFile(cwd, owner),
+          }
+        },
+      }),
+    'session-orchestrator: record_delivery',
+  )
+
+  ctx.effect(
+    () =>
+      ctx.tools.register({
         name: LIST_TASKS,
         description:
-          'Show every matter of this session grouped by where it stands: 待验收 (the last step completed and the agent proposes closure), 待你补充 (the last step completed but a major blocking exception requires user input), 进行中, 中断, 已结束. Also shows the current shared brief and active notes, each step’s brief binding, archived self-report locations, and any independent-review verdict with its reviewer report. Worker reports are self-report unless a separate reviewer verdict is attached; 待验收 still never means verified or finished. Call it before answering any question about progress, and at the start of a turn that resumes earlier work — it is the record that survives context compression.',
+          'Show every matter of this session grouped by where it stands: 待验收 (the last step completed and the agent proposes closure), 待你补充 (the last step completed but a major blocking exception requires user input), 进行中, 中断, 已结束. Also shows the lead-authored delivery summary for the user (none, current, or stale after later work), the current shared brief and active notes, each step’s brief binding, archived self-report locations, and any independent-review verdict with its reviewer report. Worker reports are self-report unless a separate reviewer verdict is attached; a delivery summary is the lead’s synthesis, not independent verification, and 待验收 still never means verified or finished. Call it before answering any question about progress, and at the start of a turn that resumes earlier work — it is the record that survives context compression.',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
         output: {
           schema: {
@@ -2984,11 +3163,18 @@ export function apply(ctx, config) {
                     lastVerificationReportPath: { type: 'string' },
                     lastVerificationAt: { type: 'integer' },
                     lastVerificationApplies: { type: 'boolean' },
+                    deliveryState: { type: 'string', description: 'none when no user-facing delivery summary was recorded; current when it describes the latest work step; stale when later work has made it obsolete.' },
+                    deliveryOutcome: { type: 'string' },
+                    deliveryUsage: { type: 'string' },
+                    deliveryCaveats: { type: 'string' },
+                    deliveryRecordedAt: { type: 'integer' },
+                    deliveryTargetChildId: { type: 'string' },
+                    deliveryTargetRole: { type: 'string' },
                     userSaid: { type: 'string' },
                     closedBy: { type: 'string' },
                     closedFrom: { type: 'string' },
                   },
-                  required: ['id', 'title', 'doneWhen', 'state', 'needsInputNote', 'needsInputAt', 'steps', 'running', 'last', 'lastChildId', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'lastScope', 'lastBatchId', 'lastBatchState', 'lastBatchCount', 'lastBatchCompleted', 'lastBatchRunning', 'lastBatchFailed', 'lastBatchMembers', 'lastBatchFailures', 'briefVersion', 'briefHash', 'briefPath', 'briefGoal', 'briefBoundaries', 'briefSuccessSignals', 'notes', 'runningOnOldBrief', 'runningUnawareNotes', 'lastKind', 'lastRunKey', 'lastBriefVersion', 'lastWorkOrderPath', 'lastReportPath', 'lastReportHash', 'lastVerificationState', 'lastVerificationLabel', 'lastVerificationBy', 'lastVerificationReportPath', 'lastVerificationAt', 'lastVerificationApplies', 'userSaid', 'closedBy', 'closedFrom'],
+                  required: ['id', 'title', 'doneWhen', 'state', 'needsInputNote', 'needsInputAt', 'steps', 'running', 'last', 'lastChildId', 'lastState', 'lastMode', 'lastSoftMinutes', 'lastHardMinutes', 'lastWatchdog', 'lastScope', 'lastBatchId', 'lastBatchState', 'lastBatchCount', 'lastBatchCompleted', 'lastBatchRunning', 'lastBatchFailed', 'lastBatchMembers', 'lastBatchFailures', 'briefVersion', 'briefHash', 'briefPath', 'briefGoal', 'briefBoundaries', 'briefSuccessSignals', 'notes', 'runningOnOldBrief', 'runningUnawareNotes', 'lastKind', 'lastRunKey', 'lastBriefVersion', 'lastWorkOrderPath', 'lastReportPath', 'lastReportHash', 'lastVerificationState', 'lastVerificationLabel', 'lastVerificationBy', 'lastVerificationReportPath', 'lastVerificationAt', 'lastVerificationApplies', 'deliveryState', 'deliveryOutcome', 'deliveryUsage', 'deliveryCaveats', 'deliveryRecordedAt', 'deliveryTargetChildId', 'deliveryTargetRole', 'userSaid', 'closedBy', 'closedFrom'],
                 },
               },
               unfiled: {
@@ -3028,6 +3214,18 @@ export function apply(ctx, config) {
               lines.push(`${label[state]}（${rows.length}）`)
               for (const task of rows) {
                 lines.push(`  ${task.id} ${task.title}${task.doneWhen ? ` · 完成条件：${task.doneWhen}` : ''}`)
+                const deliveryBody = (text) => String(text).replace(/\r\n/g, '\n').replace(/\n/g, '\n       ')
+                if (task.deliveryState === 'current') {
+                  lines.push('     交付说明（主智能体写给用户的总体结论；不是宿主验证或用户验收）：')
+                  lines.push(`     结论：${deliveryBody(task.deliveryOutcome)}`)
+                  if (task.deliveryUsage) lines.push(`     用法 / 查看：${deliveryBody(task.deliveryUsage)}`)
+                  if (task.deliveryCaveats) lines.push(`     注意：${deliveryBody(task.deliveryCaveats)}`)
+                } else if (task.deliveryState === 'stale') {
+                  const previous = [task.deliveryTargetRole, task.deliveryTargetChildId].filter(Boolean).join(' · ') || '较早的交付'
+                  lines.push(`     ⚠ 交付说明已过时：只针对上一次交付（${previous}），不能替之后的新工作背书。${state === 'awaiting-acceptance' ? '最新交付已在待验收；确认证据后再次调用 record_delivery 更新给用户的结论。' : '等最新工作真正完成并待验收后，再为用户重新整理交付说明。'}`)
+                } else if (state === 'awaiting-acceptance') {
+                  lines.push('     ⚠ 尚未记录面向用户的总体交付说明。证据足够并准备交付时调用 record_delivery：写清总体结论，以及适用时的用法/查看方式与注意事项；不要把某个工人的原始自述直接当作总体结论。')
+                }
                 if (task.briefVersion > 0) {
                   const briefParts = [`目标：${task.briefGoal}`]
                   if (task.briefBoundaries) briefParts.push(`硬边界：${task.briefBoundaries}`)
@@ -3167,23 +3365,12 @@ export function apply(ctx, config) {
             const steps = Array.isArray(task.steps) ? task.steps : []
             const running = steps.filter((step) => !TERMINAL_STEPS.has(String(step.state))).length
             const lastStep = steps.length > 0 ? steps[steps.length - 1] : undefined
-            const lastWorkStep = [...steps].reverse().find((step) => step?.kind !== 'verify')
             const latestBatch = latestBatchSummary(task)
             const last = lastStep === undefined ? '' : `${lastStep.name || lastStep.childId}${lastStep.role ? `（${lastStep.role}）` : ''} · ${lastStep.state}${lastStep.summary ? ` · ${String(lastStep.summary).replace(/\s+/g, ' ').slice(0, 200)}` : ''}`
             const brief = task.brief !== null && typeof task.brief === 'object' && Number.isInteger(task.brief.version) && task.brief.version > 0 ? task.brief : undefined
             const briefCore = brief?.core !== null && typeof brief?.core === 'object' ? brief.core : {}
-            let verificationStep
-            let verification
-            for (const step of steps) {
-              const record = step?.verification
-              if (record === null || typeof record !== 'object') continue
-              const at = Number.isFinite(record.at) ? record.at : 0
-              if (verification === undefined || at >= (Number.isFinite(verification.at) ? verification.at : 0)) {
-                verification = record
-                verificationStep = step
-              }
-            }
-            const verificationApplies = verification !== undefined && lastWorkStep !== undefined && String(verificationStep?.runKey ?? '') === String(lastWorkStep.runKey ?? '')
+            const { verification, applies: verificationApplies } = latestVerificationFor(task)
+            const delivery = deliveryView(task)
             const notes = activeNotes(task)
             const runningOnOldBrief = brief !== undefined
               ? steps.filter((step) => step.kind !== 'verify' && !TERMINAL_STEPS.has(String(step.state)) && Number(step.briefVersion ?? 0) !== brief.version).length
@@ -3238,6 +3425,13 @@ export function apply(ctx, config) {
               lastVerificationReportPath: String(verification?.reportPath ?? ''),
               lastVerificationAt: verification !== undefined && Number.isFinite(verification.at) ? verification.at : 0,
               lastVerificationApplies: verificationApplies,
+              deliveryState: delivery.state,
+              deliveryOutcome: delivery.outcome,
+              deliveryUsage: delivery.usage,
+              deliveryCaveats: delivery.caveats,
+              deliveryRecordedAt: delivery.recordedAt,
+              deliveryTargetChildId: delivery.targetChildId,
+              deliveryTargetRole: delivery.targetRole,
               userSaid: String(task.userSaid ?? ''),
               closedBy: closedByOf(task),
               closedFrom: closedFromOf(task),
