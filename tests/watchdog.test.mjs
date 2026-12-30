@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { withOutputValidation } from './output-schema.mjs'
 
 const plugin = await import(pathToFileURL(join(process.cwd(), 'index.js')).href)
 const root = mkdtempSync(join(tmpdir(), 'dsh-orchestrator-watchdog-'))
@@ -54,7 +55,7 @@ const deliverMessage = service.sendMessage
 const ctx = {
   tools: {
     register(definition) {
-      tools.set(definition.name, definition)
+      tools.set(definition.name, withOutputValidation(definition))
       return () => tools.delete(definition.name)
     },
     getAll() { return [] },

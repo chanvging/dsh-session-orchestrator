@@ -2965,6 +2965,7 @@ export function apply(ctx, config) {
                           kind: { type: 'string' },
                           text: { type: 'string' },
                           evidence: { type: 'string' },
+                          supersedes: { type: 'string', description: 'Id of the active note this note replaced, or empty when it is not a replacement.' },
                         },
                         required: ['id', 'kind', 'text', 'evidence'],
                       },

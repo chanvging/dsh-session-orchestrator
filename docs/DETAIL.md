@@ -244,6 +244,8 @@ Orchestrator 的 scope 拒绝名单加入 `send_message`，这消灭了「短澄
 
 `task.notes` 是小型追加式记录：`{ id: 'N1', kind: 'decision'|'fact'|'assumption'|'question', text, evidence, status: 'active'|'superseded', createdAt, by: 'lead', supersedes?, supersededBy?, supersededAt? }`。`record_task_note` 只追加；`supersedes` 将旧条目标为作废并记下新 id，不删除旧文本。`activeNotes` 只把未作废条目编译进新工单，旧决定不会借尸还魂。没有单独的正式审批状态：主智能体判断什么值得共享，工人只能在回报里提议，由主智能体决定记不记。`update_brief`、`record_task_note` 和 `verify_step` 会用 `subagents.rootOf(agent)` 校验调用者是编排根会话：工人不能直接改共享方向、记录已采纳事实或改 verdict。
 
+**0.11.1 的输出边界修复。** `list_tasks` 对每条有效笔记返回 `{ id, kind, text, evidence, supersedes }`，其中 `supersedes` 对普通笔记为空字符串，对被取代后的新笔记为旧 id。0.11.0 的工具输出 schema 漏声明了该字段，宿主的严格校验因此拒绝整个 `list_tasks` 结果；这是展示 schema 与返回值不一致，台账本身没有损坏。0.11.1 在声明中补上该字符串字段。测试侧新增 `tests/output-schema.mjs`，在三个原有套件的工具注册处包装 `execute`，按宿主同样的 `additionalProperties: false`、必填项、类型及数组元素约束检查序列化后的返回值；覆盖全部 12 个工具的实际返回路径，避免只靠模拟注册表“来者不拒”而漏检。
+
 ### 派发快照：让工人能重读它真正收到的东西
 
 `dispatch_task`、`dispatch_parallel`、`continue_task` 和 `verify_step` 在启动前先生成本次 `runKey`，读取当时简报与有效笔记，构造完整工单文本，并在 `runs/<runKey>/work-order.md` 尽力归档原文。普通工单在末尾附上【共享简报】【工单留档】，简洁渲染目标、边界、成功信号、有效笔记，以及冲突处理：“与本轮切片冲突时先完成明确范围并报告；有更强证据可提出修订”。笔记即使没有简报版本也会被渲染。

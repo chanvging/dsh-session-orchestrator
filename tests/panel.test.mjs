@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
+import { withOutputValidation } from './output-schema.mjs'
 
 const plugin = await import(pathToFileURL(join(process.cwd(), 'index.js')).href)
 const root = mkdtempSync(join(tmpdir(), 'dsh-orchestrator-panel-'))
@@ -58,7 +59,7 @@ const subagentService = {
   },
 }
 const ctx = {
-  tools: { register(def) { tools.set(def.name, def); return () => tools.delete(def.name) }, getAll() { return [] }, restrict() { return () => {} } },
+  tools: { register(def) { tools.set(def.name, withOutputValidation(def)); return () => tools.delete(def.name) }, getAll() { return [] }, restrict() { return () => {} } },
   subagents: { rootOf(agent) { return agent } },
   get(name) { return name === 'subagents' ? subagentService : undefined },
   sessions: { get(id) { return id === owner ? session : undefined } },

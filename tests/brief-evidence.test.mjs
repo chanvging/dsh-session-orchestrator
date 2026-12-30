@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { withOutputValidation } from './output-schema.mjs'
 
 const plugin = await import(pathToFileURL(join(process.cwd(), 'index.js')).href)
 const root = mkdtempSync(join(tmpdir(), 'dsh-orchestrator-brief-evidence-'))
@@ -66,7 +67,7 @@ const service = {
 const ctx = {
   tools: {
     register(definition) {
-      tools.set(definition.name, definition)
+      tools.set(definition.name, withOutputValidation(definition))
       return () => tools.delete(definition.name)
     },
     getAll() { return [] },
@@ -102,6 +103,14 @@ globalThis.clearTimeout = (id) => { timers.delete(id) }
 
 try {
   plugin.apply(ctx, {})
+
+  const remembered = await tools.get('remember_session').execute(
+    { sessionId: 'child-remembered', topic: 'isolated regression review', note: 'Schema boundary smoke test' },
+    { agent },
+  )
+  assert.equal(remembered.sessionId, 'child-remembered')
+  const recalled = await tools.get('recall_sessions').execute({}, { agent })
+  assert.deepEqual(recalled.entries.map((entry) => entry.sessionId), ['child-remembered'])
 
   await assert.rejects(
     tools.get('open_task').execute({ title: '缺目标', boundaries: '不能只给边界' }, { agent }),

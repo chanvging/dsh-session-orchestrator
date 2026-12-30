@@ -1,6 +1,6 @@
 {
   "name": "@chanvging/dsh-session-orchestrator",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Adds an Orchestrator agent preset and tools: it delegates bounded work to subagents, keeps optional shared direction and notes, archives work orders and self-reports, summons independent review on demand, and never marks a matter finished unless you say so.",
   "type": "module",
   "main": "index.js",
